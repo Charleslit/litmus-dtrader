@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Host bridge test</title>
+<style>
+  :root { --bg: #f4f5f7; --surface: #fff; --text: #16181d; --muted: #5b616e; --line: #e2e4e8; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #0b0d10; --surface: #14171c; --text: #eef0f3; --muted: #a3a9b4; --line: #262b33; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; display: grid; grid-template-rows: auto 1fr 160px; height: 100vh; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line); align-items: center; }
+  input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); min-width: 160px; font: 12px ui-monospace, monospace; }
+  button { padding: 6px 12px; border-radius: 6px; border: 0; background: var(--text); color: var(--surface); cursor: pointer; }
+  iframe { width: 100%; height: 100%; border: 0; }
+  pre { margin: 0; padding: 8px 16px; overflow: auto; background: var(--surface); border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<!-- Simulates Litmus FX iframe-wrapper / Subscriber Hub DtraderVaultPage. Dev only. -->
+<form id="f">
+  <b>Host bridge</b>
+  <input id="tok" type="password" placeholder="access_token (ory_at_…)" autocomplete="off" />
+  <input id="acct" placeholder="activeAccountId" autocomplete="off" />
+  <input id="otp" type="password" placeholder="otpUrl (wss://…?otp=)" autocomplete="off" />
+  <input id="cid" placeholder="clientId" value="97996" autocomplete="off" />
+  <button>Send deriv:dtrader:auth</button>
+</form>
+<iframe id="fr" src="/?symbol=1HZ100V&trade_type=accumulator" title="Trader"></iframe>
+<pre id="log"></pre>
+<script>
+  const log = (m) => { const el = document.getElementById('log'); el.textContent = `${new Date().toLocaleTimeString()}  ${m}\n` + el.textContent; };
+  window.addEventListener('message', (e) => {
+    if (e.source !== document.getElementById('fr').contentWindow) return;
+    log('child → host: ' + JSON.stringify(e.data));
+  });
+  document.getElementById('f').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const acct = document.getElementById('acct').value.trim();
+    const msg = {
+      type: 'deriv:dtrader:auth', version: 'v2',
+      auth: { access_token: document.getElementById('tok').value.trim(), token_type: 'Bearer', expires_at: Date.now() + 3600e3 },
+      activeAccountId: acct,
+      accounts: acct ? [{ account_id: acct, currency: 'USD', account_type: /^(VR|DOT)/.test(acct) ? 'demo' : 'real' }] : [],
+      otpUrl: document.getElementById('otp').value.trim(),
+      userProfile: { currency: 'USD' },
+      clientId: document.getElementById('cid').value.trim(),
+    };
+    const w = document.getElementById('fr').contentWindow;
+    // Real hosts flood the same payload ~10x; do the same to prove dedupe.
+    for (let i = 0; i < 5; i++) { w.postMessage(msg, '*'); w.postMessage({ ...msg, type: 'newdtrader:auth' }, '*'); }
+    log('host → child: deriv:dtrader:auth ×10 (token ' + (msg.auth.access_token ? 'set' : 'empty') + ', otpUrl ' + (msg.otpUrl ? 'set' : 'empty') + ')');
+  });
+</script>
+</body>
+</html>

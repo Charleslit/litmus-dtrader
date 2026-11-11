@@ -1,0 +1,75 @@
+import { useApp } from './store';
+import { useMarketData } from './hooks';
+import TopBar from './components/TopBar';
+import Chart from './components/Chart';
+import TradePanel from './components/TradePanel';
+import Positions from './components/Positions';
+import MarketPicker from './components/MarketPicker';
+import { IconTrade, IconPositions, IconMoon, IconSun } from './components/Icons';
+
+function Toasts() {
+  const toasts = useApp((s) => s.toasts);
+  return (
+    <div className="toasts" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.tone}`}>
+          <b className="num">{t.title}</b>
+          {t.body && <span>{t.body}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function NavButtons() {
+  const panel = useApp((s) => s.panel);
+  const theme = useApp((s) => s.theme);
+  const openCount = useApp((s) => Object.values(s.contracts).filter((c) => c.status === 'open' && !c.is_sold).length);
+  const toggleTheme = () => {
+    const t = theme === 'dark' ? 'light' : 'dark';
+    useApp.setState({ theme: t });
+    try {
+      localStorage.setItem('ldt_theme', t);
+    } catch {
+      /* ignore */
+    }
+  };
+  return (
+    <>
+      <button className={`rail-btn ${panel === 'trade' ? 'on' : ''}`} onClick={() => useApp.setState({ panel: 'trade' })}>
+        <IconTrade /> Trade
+      </button>
+      <button className={`rail-btn ${panel === 'positions' ? 'on' : ''}`} onClick={() => useApp.setState({ panel: 'positions' })}>
+        <IconPositions /> Positions
+        {openCount > 0 && <span className="badge">{openCount}</span>}
+      </button>
+      <span className="spacer" />
+      <button className="rail-btn" onClick={toggleTheme} aria-label="Toggle theme">
+        {theme === 'dark' ? <IconSun /> : <IconMoon />} Theme
+      </button>
+    </>
+  );
+}
+
+export default function App() {
+  const panel = useApp((s) => s.panel);
+  const pickerOpen = useApp((s) => s.pickerOpen);
+  useMarketData();
+
+  return (
+    <div className="app">
+      <nav className="rail" aria-label="Main">
+        <div className="logo" aria-label="Litmus Trader">LT</div>
+        <NavButtons />
+      </nav>
+      <TopBar />
+      <Chart />
+      {panel === 'trade' ? <TradePanel /> : <Positions />}
+      <nav className="bottom-nav" aria-label="Main">
+        <NavButtons />
+      </nav>
+      {pickerOpen && <MarketPicker />}
+      <Toasts />
+    </div>
+  );
+}
