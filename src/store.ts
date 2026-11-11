@@ -105,7 +105,7 @@ export interface AppState {
   toasts: Toast[];
 
   theme: 'light' | 'dark';
-  panel: 'trade' | 'positions';
+  panel: 'trade' | 'positions' | 'reports';
   pickerOpen: boolean;
 }
 

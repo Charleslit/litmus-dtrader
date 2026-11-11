@@ -5,7 +5,8 @@ import Chart from './components/Chart';
 import TradePanel from './components/TradePanel';
 import Positions from './components/Positions';
 import MarketPicker from './components/MarketPicker';
-import { IconTrade, IconPositions, IconMoon, IconSun } from './components/Icons';
+import Reports from './components/Reports';
+import { IconTrade, IconPositions, IconReports, IconMoon, IconSun } from './components/Icons';
 
 function Toasts() {
   const toasts = useApp((s) => s.toasts);
@@ -43,6 +44,9 @@ function NavButtons() {
         <IconPositions /> Positions
         {openCount > 0 && <span className="badge">{openCount}</span>}
       </button>
+      <button className={`rail-btn ${panel === 'reports' ? 'on' : ''}`} onClick={() => useApp.setState({ panel: 'reports' })}>
+        <IconReports /> Reports
+      </button>
       <span className="spacer" />
       <button className="rail-btn" onClick={toggleTheme} aria-label="Toggle theme">
         {theme === 'dark' ? <IconSun /> : <IconMoon />} Theme
@@ -63,8 +67,14 @@ export default function App() {
         <NavButtons />
       </nav>
       <TopBar />
-      <Chart />
-      {panel === 'trade' ? <TradePanel /> : <Positions />}
+      {panel === 'reports' ? (
+        <Reports />
+      ) : (
+        <>
+          <Chart />
+          {panel === 'trade' ? <TradePanel /> : <Positions />}
+        </>
+      )}
       <nav className="bottom-nav" aria-label="Main">
         <NavButtons />
       </nav>

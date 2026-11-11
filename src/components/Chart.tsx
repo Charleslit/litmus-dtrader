@@ -13,14 +13,63 @@ function cssVar(name: string) {
 }
 
 type Kind = 'area' | 'candles';
+const INTERVALS: [number, string][] = [
+  [0, '1 tick'], [60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min'], [900, '15 min'],
+  [1800, '30 min'], [3600, '1 hour'], [7200, '2 hours'], [14400, '4 hours'], [28800, '8 hours'], [86400, '1 day'],
+];
+
+function loadPref<T>(k: string, d: T): T {
+  try {
+    const v = localStorage.getItem(k);
+    return v == null ? d : (JSON.parse(v) as T);
+  } catch {
+    return d;
+  }
+}
+function savePref(k: string, v: unknown) {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {
+    /* ignore */
+  }
+}
+
+function ServerClock() {
+  const api = useApp((s) => s.api);
+  const status = useApp((s) => s.status);
+  const [offset, setOffset] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!api || status !== 'open') return;
+    const t0 = Date.now();
+    api.send({ time: 1 }).then((m: any) => {
+      if (typeof m.time === 'number') setOffset(m.time * 1000 - (t0 + Date.now()) / 2);
+    }).catch(() => undefined);
+  }, [api, status]);
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const d = new Date(now + offset);
+  return (
+    <div className="footer-time num" title="Deriv server time">
+      <span className={`dot ${status}`} />
+      {d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })}
+      {' '}{d.toLocaleTimeString('en-GB', { timeZone: 'UTC', hour12: false })} GMT
+    </div>
+  );
+}
 
 export default function Chart() {
+  const wrap = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const area = useRef<ISeriesApi<'Area'> | null>(null);
   const candles = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const lines = useRef<IPriceLine[]>([]);
-  const [kind, setKind] = useState<Kind>('area');
+  const [kind, setKind] = useState<Kind>(() => loadPref('ldt_chart_kind', 'area'));
+  const [interval, setIntervalSec] = useState<number>(() => loadPref('ldt_chart_iv', 0));
+  const [bars, setBars] = useState<{ time: number; open: number; high: number; low: number; close: number }[]>([]);
   const theme = useApp((s) => s.theme);
   const ticks = useApp((s) => s.ticks);
   const pip = useApp((s) => s.pip);
@@ -31,6 +80,11 @@ export default function Chart() {
   const status = useApp((s) => s.status);
   const tt = useTradeType();
   const decimals = pipDecimals(pip);
+  // Tick data can't be drawn as candles: fall back to 1-minute bars.
+  const gran = kind === 'candles' && interval === 0 ? 60 : interval;
+
+  useEffect(() => savePref('ldt_chart_kind', kind), [kind]);
+  useEffect(() => savePref('ldt_chart_iv', interval), [interval]);
 
   // create / theme
   useEffect(() => {
@@ -39,7 +93,7 @@ export default function Chart() {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: cssVar('--text-3'), fontFamily: cssVar('--mono'), fontSize: 11 },
       grid: { vertLines: { color: cssVar('--line') }, horzLines: { color: cssVar('--line') } },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.12 } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.15, bottom: 0.14 } },
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 12 },
       crosshair: { mode: CrosshairMode.Normal },
       handleScale: { axisPressedMouseMove: true },
@@ -68,42 +122,51 @@ export default function Chart() {
     candles.current?.applyOptions({ priceFormat: fmt });
   }, [decimals, theme]);
 
-  // area data
   useEffect(() => {
-    if (!area.current) return;
-    area.current.applyOptions({ visible: kind === 'area' });
-    candles.current?.applyOptions({ visible: kind === 'candles' });
-    if (kind !== 'area') return;
-    area.current.setData(ticks.map((t) => ({ time: t.time as UTCTimestamp, value: t.quote })));
-  }, [ticks, kind, theme]);
+    chart.current?.applyOptions({ timeScale: { secondsVisible: gran < 60 } });
+  }, [gran, theme]);
 
-  // candles stream (1m)
+  // OHLC stream for any interval > tick
   useEffect(() => {
-    if (kind !== 'candles' || !api || status !== 'open') return;
+    setBars([]);
+    if (gran === 0 || !api || status !== 'open') return;
     const map = new Map<number, any>();
-    const stop = api.subscribe(
-      { ticks_history: symbol, style: 'candles', granularity: 60, count: 300, end: 'latest' },
+    const push = () => setBars([...map.values()].sort((a, b) => a.time - b.time));
+    return api.subscribe(
+      { ticks_history: symbol, style: 'candles', granularity: gran, count: 500, end: 'latest' },
       (m) => {
         if (m.msg_type === 'candles') {
-          m.candles.forEach((c: any) => map.set(c.epoch, c));
+          m.candles.forEach((c: any) => map.set(c.epoch, { time: c.epoch, open: +c.open, high: +c.high, low: +c.low, close: +c.close }));
         } else if (m.msg_type === 'ohlc') {
           const o = m.ohlc;
-          map.set(o.open_time, { epoch: o.open_time, open: +o.open, high: +o.high, low: +o.low, close: +o.close });
+          map.set(o.open_time, { time: o.open_time, open: +o.open, high: +o.high, low: +o.low, close: +o.close });
         } else return;
-        candles.current?.setData(
-          [...map.values()].sort((a, b) => a.epoch - b.epoch).map((c) => ({ time: c.epoch as UTCTimestamp, open: c.open, high: c.high, low: c.low, close: c.close })),
-        );
+        push();
       },
     );
-    return stop;
-  }, [kind, api, status, symbol, theme]);
+  }, [gran, api, status, symbol, theme]);
+
+  // draw
+  useEffect(() => {
+    if (!area.current || !candles.current) return;
+    const showCandles = kind === 'candles';
+    area.current.applyOptions({ visible: !showCandles });
+    candles.current.applyOptions({ visible: showCandles });
+    if (showCandles) {
+      candles.current.setData(bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })));
+    } else if (gran === 0) {
+      area.current.setData(ticks.map((t) => ({ time: t.time as UTCTimestamp, value: t.quote })));
+    } else {
+      area.current.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })));
+    }
+  }, [ticks, bars, kind, gran, theme]);
 
   useEffect(() => {
     chart.current?.timeScale().scrollToRealTime();
-  }, [symbol, kind]);
+  }, [symbol, kind, gran]);
 
   // contract overlays: entry/exit markers, barriers
-  const open = useMemo(() => Object.values(contracts).filter((c) => c.underlying === symbol), [contracts, symbol]);
+  const mine = useMemo(() => Object.values(contracts).filter((c) => c.underlying === symbol), [contracts, symbol]);
   useEffect(() => {
     const series = kind === 'area' ? area.current : candles.current;
     if (!series) return;
@@ -122,7 +185,8 @@ export default function Chart() {
       lines.current.push(series.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
     };
     const markers: SeriesMarker<Time>[] = [];
-    for (const c of open) {
+    const snap = (t: number) => (gran > 0 ? Math.floor(t / gran) * gran : t);
+    for (const c of mine) {
       const live = c.status === 'open' && !c.is_sold;
       if (live) {
         if (c.barrier && !/DIGIT/.test(c.contract_type)) add(c.barrier, cssVar('--text-2'), 'Barrier');
@@ -130,32 +194,43 @@ export default function Chart() {
         if (c.low_barrier) add(c.low_barrier, cssVar('--accent'), 'Low');
       }
       if (c.entry_tick_time) {
-        markers.push({ time: c.entry_tick_time as UTCTimestamp, position: 'inBar', color: cssVar('--text'), shape: 'circle', text: '' });
+        markers.push({ time: snap(c.entry_tick_time) as UTCTimestamp, position: 'inBar', color: cssVar('--text'), shape: 'circle', text: '' });
       }
       if (c.exit_tick_time && !live) {
         const won = (c.profit ?? 0) >= 0;
-        markers.push({ time: c.exit_tick_time as UTCTimestamp, position: won ? 'aboveBar' : 'belowBar', color: won ? cssVar('--up') : cssVar('--down'), shape: won ? 'arrowDown' : 'arrowUp', text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}` });
+        markers.push({ time: snap(c.exit_tick_time) as UTCTimestamp, position: won ? 'aboveBar' : 'belowBar', color: won ? cssVar('--up') : cssVar('--down'), shape: won ? 'arrowDown' : 'arrowUp', text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}` });
       }
     }
-    // Preview of where the next accumulator range would sit.
-    if (tt.id === 'accumulator' && !open.some((c) => c.status === 'open' && !c.is_sold)) {
+    if (tt.id === 'accumulator' && !mine.some((c) => c.status === 'open' && !c.is_sold)) {
       const d = proposals.buy?.details;
       if (d?.high_barrier) add(d.high_barrier, cssVar('--accent'), '');
       if (d?.low_barrier) add(d.low_barrier, cssVar('--accent'), '');
     }
     markers.sort((a, b) => (a.time as number) - (b.time as number));
-    // keep only markers inside the loaded data range
-    const first = useApp.getState().ticks[0]?.time ?? 0;
+    const first = gran === 0 ? useApp.getState().ticks[0]?.time ?? 0 : bars[0]?.time ?? 0;
     series.setMarkers(markers.filter((m) => (m.time as number) >= first));
-  }, [open, kind, theme, proposals, tt.id, ticks.length > 0]);
+  }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran]);
+
+  const zoom = (f: number) => {
+    const ts = chart.current?.timeScale();
+    const r = ts?.getVisibleLogicalRange();
+    if (!ts || !r) return;
+    const span = (r.to - r.from) * f;
+    ts.setVisibleLogicalRange({ from: r.to - span, to: r.to });
+  };
+  const fullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void wrap.current?.requestFullscreen?.();
+  };
 
   const showTape = tt.group === 'Digit based';
   const tape = showTape ? ticks.slice(-10).map((t) => lastDigit(t.quote, decimals)) : [];
+  const empty = gran === 0 ? ticks.length === 0 : bars.length === 0;
 
   return (
-    <div className="chart-wrap">
+    <div className="chart-wrap" ref={wrap}>
       <div className="chart-host" ref={host} />
-      {ticks.length === 0 && <div className="chart-empty">{status === 'open' ? 'Loading prices…' : 'Connecting…'}</div>}
+      {empty && <div className="chart-empty">{status === 'open' ? 'Loading prices…' : 'Connecting…'}</div>}
       {showTape && tape.length > 0 && (
         <div className="digit-tape" aria-label="Last 10 digits">
           {tape.map((d, i) => (
@@ -163,9 +238,23 @@ export default function Chart() {
           ))}
         </div>
       )}
+      <div className="chart-top">
+        <ServerClock />
+        <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))}>
+          {INTERVALS.map(([v, l]) => (
+            <option key={v} value={v}>{l}</option>
+          ))}
+        </select>
+        <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen">⤢</button>
+      </div>
       <div className="chart-tools">
-        <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Tick chart" onClick={() => setKind('area')}><IconArea /></button>
-        <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="1-minute candles" onClick={() => setKind('candles')}><IconCandle /></button>
+        <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Area chart" aria-label="Area chart" onClick={() => setKind('area')}><IconArea /></button>
+        <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="Candles" aria-label="Candles" onClick={() => setKind('candles')}><IconCandle /></button>
+      </div>
+      <div className="zoom">
+        <button onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>
+        <button onClick={() => { chart.current?.timeScale().resetTimeScale(); chart.current?.timeScale().scrollToRealTime(); }} aria-label="Reset view">◎</button>
+        <button onClick={() => zoom(0.7)} aria-label="Zoom in">+</button>
       </div>
     </div>
   );

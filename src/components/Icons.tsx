@@ -6,6 +6,9 @@ export const IconTrade = () => (
 export const IconPositions = () => (
   <svg viewBox="0 0 24 24" {...s}><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
 );
+export const IconReports = () => (
+  <svg viewBox="0 0 24 24" {...s}><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v5h5M10 13h6M10 17h6" /></svg>
+);
 export const IconMoon = () => (
   <svg viewBox="0 0 24 24" {...s}><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z" /></svg>
 );

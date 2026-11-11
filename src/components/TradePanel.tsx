@@ -5,11 +5,13 @@ import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards } f
 import { durationLimits, formatDur, UNIT_SECONDS, type DurUnit } from '../lib/tradeTypes';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { IconInfo } from './Icons';
+import AutomatePanel from './AutomatePanel';
+import { useBot } from '../automate';
 
 const money = (n: number | undefined, cur: string) => (n == null || !Number.isFinite(n) ? '—' : `${n.toFixed(2)} ${cur}`);
 
 // ---------------------------------------------------------------- duration
-function DurationField() {
+export function DurationField() {
   const tt = useTradeType();
   const rows = useContractRows(tt);
   const p = useApp((s) => s.params);
@@ -82,7 +84,7 @@ function DurationField() {
 }
 
 // ---------------------------------------------------------------- stake
-function StakeField() {
+export function StakeField({ label = 'Stake' }: { label?: string } = {}) {
   const stake = useApp((s) => s.params.stake);
   const currency = useApp((s) => s.currency);
   const proposals = useApp((s) => s.proposals);
@@ -94,7 +96,7 @@ function StakeField() {
   const bump = (d: number) => setParams({ stake: Math.max(min, +(stake + d).toFixed(2)) });
   return (
     <div className={`field ${bad ? 'err' : ''}`}>
-      <label htmlFor="stake-in">Stake ({currency})</label>
+      <label htmlFor="stake-in">{label} ({currency})</label>
       <div className="stepper">
         <button aria-label="Decrease stake" onClick={() => bump(stake > 10 ? -5 : -1)}>−</button>
         <input id="stake-in" type="text" inputMode="decimal" className="num" value={txt ?? String(stake)}
@@ -112,7 +114,7 @@ function StakeField() {
 }
 
 // ---------------------------------------------------------------- digits (with live stats)
-function DigitField() {
+export function DigitField() {
   const tt = useTradeType();
   const digit = useApp((s) => s.params.digit);
   const ticks = useApp((s) => s.ticks);
@@ -154,7 +156,7 @@ function DigitField() {
   );
 }
 
-function OffsetBarrierField() {
+export function OffsetBarrierField() {
   const v = useApp((s) => s.params.barrierOffset);
   return (
     <div className="field">
@@ -165,7 +167,7 @@ function OffsetBarrierField() {
   );
 }
 
-function ChoiceBarrierField() {
+export function ChoiceBarrierField() {
   const tt = useTradeType();
   const rows = useContractRows(tt);
   const p = useApp((s) => s.params);
@@ -184,7 +186,7 @@ function ChoiceBarrierField() {
   );
 }
 
-function RangeChips({ label, values, value, fmt, onPick }: { label: string; values: number[]; value: number; fmt: (n: number) => string; onPick: (n: number) => void }) {
+export function RangeChips({ label, values, value, fmt, onPick }: { label: string; values: number[]; value: number; fmt: (n: number) => string; onPick: (n: number) => void }) {
   return (
     <div>
       <div className="kv" style={{ marginBottom: 6 }}><span>{label}</span></div>
@@ -197,7 +199,7 @@ function RangeChips({ label, values, value, fmt, onPick }: { label: string; valu
   );
 }
 
-function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
     <div className="toggle-row">
       <span>{label}</span>
@@ -206,7 +208,7 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
   );
 }
 
-function RiskFields() {
+export function RiskFields() {
   const tt = useTradeType();
   const p = useApp((s) => s.params);
   const currency = useApp((s) => s.currency);
@@ -239,41 +241,82 @@ function RiskFields() {
 }
 
 // ---------------------------------------------------------------- panel
+function useMarketOpen() {
+  return useApp((s) => {
+    const sym = s.symbols.find((x) => x.underlying_symbol === s.symbol);
+    return !sym || (sym.exchange_is_open && !sym.is_trading_suspended);
+  });
+}
+
 export default function TradePanel() {
+  const tt = useTradeType();
+  const rows = useContractRows(tt);
+  const marketOpen = useMarketOpen();
+  const [howto, setHowto] = useState(false);
+  const [tab, setTab] = useState<'manual' | 'automate'>(() => {
+    try {
+      return localStorage.getItem('ldt_tab') === 'automate' ? 'automate' : 'manual';
+    } catch {
+      return 'manual';
+    }
+  });
+  const botRunning = useBot((b) => b.status !== 'idle');
+  const { buy, nonce } = useBuy();
+  useProposals(nonce);
+  useParamGuards();
+  const notOffered = rows.length === 0 && useApp.getState().contractsFor.length > 0;
+  const pick = (t: 'manual' | 'automate') => {
+    setTab(t);
+    try {
+      localStorage.setItem('ldt_tab', t);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return (
+    <aside className="panel" aria-label="Trade parameters">
+      <div className="panel-tabs seg" role="tablist">
+        <button role="tab" aria-selected={tab === 'manual'} className={tab === 'manual' ? 'on' : ''} onClick={() => pick('manual')}>Manual</button>
+        <button role="tab" aria-selected={tab === 'automate'} className={tab === 'automate' ? 'on' : ''} onClick={() => pick('automate')}>
+          Automate {botRunning && <span className="live-dot" aria-label="running" />}
+        </button>
+      </div>
+      {tab === 'automate' ? (
+        <AutomatePanel />
+      ) : (
+        <>
+          <div className="panel-scroll">
+            <div className="panel-head">
+              <button className="howto" onClick={() => setHowto((h) => !h)} aria-expanded={howto}>
+                How to trade {tt.label}? <IconInfo />
+              </button>
+            </div>
+            {howto && <div className="info-card">{tt.blurb}</div>}
+            {notOffered && <div className="banner">{tt.label} is not offered on this market. Pick another market or trade type.</div>}
+            {!marketOpen && <div className="banner">This market is closed right now.</div>}
+            {botRunning && <div className="banner info">Automate is running — manual buys still work but share the same account.</div>}
+            <ContractFields />
+          </div>
+          <BuyArea buy={buy} />
+        </>
+      )}
+    </aside>
+  );
+}
+
+/** Contract parameters shared by the Manual and Automate tabs. */
+export function ContractFields({ stakeLabel }: { stakeLabel?: string }) {
   const tt = useTradeType();
   const rows = useContractRows(tt);
   const p = useApp((s) => s.params);
   const proposals = useApp((s) => s.proposals);
   const currency = useApp((s) => s.currency);
-  const mode = useApp((s) => s.mode);
-  const buying = useApp((s) => s.buying);
-  const marketOpen = useApp((s) => {
-    const sym = s.symbols.find((x) => x.underlying_symbol === s.symbol);
-    return !sym || (sym.exchange_is_open && !sym.is_trading_suspended);
-  });
-  const [howto, setHowto] = useState(false);
-  const { buy, nonce } = useBuy();
-  useProposals(nonce);
-  useParamGuards();
-
   const growth: number[] = rows[0]?.growth_rate_range || [];
   const mults: number[] = rows[0]?.multiplier_range || [];
   const accu = proposals.buy?.details;
-  const err = Object.values(proposals).find((x) => x.error)?.error;
-  const notOffered = rows.length === 0 && useApp.getState().contractsFor.length > 0;
-
   return (
-    <aside className="panel" aria-label="Trade parameters">
-      <div className="panel-scroll">
-        <div className="panel-head">
-          <button className="howto" onClick={() => setHowto((h) => !h)} aria-expanded={howto}>
-            How to trade {tt.label}? <IconInfo />
-          </button>
-        </div>
-        {howto && <div className="info-card">{tt.blurb}</div>}
-        {notOffered && <div className="banner">{tt.label} is not offered on this market. Pick another market or trade type.</div>}
-        {!marketOpen && <div className="banner">This market is closed right now.</div>}
-
+    <>
         {tt.barrier === 'digit' && <DigitField />}
         {tt.duration && <DurationField />}
         {tt.barrier === 'offset' && <OffsetBarrierField />}
@@ -281,7 +324,7 @@ export default function TradePanel() {
         {tt.barrier === 'payout_per_point' && (rows[0]?.payout_choices?.length ?? 0) > 0 && (
           <RangeChips label={`Payout per point (${currency})`} values={rows[0].payout_choices} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
         )}
-        <StakeField />
+        <StakeField label={stakeLabel} />
         {tt.growthRate && growth.length > 0 && (
           <RangeChips label="Growth rate" values={growth} value={p.growthRate} fmt={(n) => `${Math.round(n * 100)}%`} onPick={(n) => setParams({ growthRate: n })} />
         )}
@@ -304,8 +347,22 @@ export default function TradePanel() {
             <div className="kv"><span>Stop out</span><b className="num">{money(-p.stake, currency)}</b></div>
           </div>
         )}
-      </div>
+    </>
+  );
+}
 
+function BuyArea({ buy }: { buy: (side: string) => void }) {
+  const tt = useTradeType();
+  const rows = useContractRows(tt);
+  const p = useApp((s) => s.params);
+  const proposals = useApp((s) => s.proposals);
+  const currency = useApp((s) => s.currency);
+  const mode = useApp((s) => s.mode);
+  const buying = useApp((s) => s.buying);
+  const marketOpen = useMarketOpen();
+  const err = Object.values(proposals).find((x) => x.error)?.error;
+  const notOffered = rows.length === 0 && useApp.getState().contractsFor.length > 0;
+  return (
       <div className="buy-area">
         {err && <div className="buy-err" role="alert">{err}</div>}
         {tt.sides.map((side) => {
@@ -336,6 +393,5 @@ export default function TradePanel() {
           );
         })}
       </div>
-    </aside>
   );
 }

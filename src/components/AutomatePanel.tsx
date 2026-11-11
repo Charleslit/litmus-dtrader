@@ -1,0 +1,280 @@
+import { useMemo, useState } from 'react';
+import { useApp } from '../store';
+import { useTradeType } from '../hooks';
+import { useBot, setBotCfg, startBot, stopBot, automateBlocker } from '../automate';
+import { STRATEGIES, initialState, nextState, tickOutcome, type EntryMode, type SideMode } from '../lib/strategies';
+import { isDemoAccount } from '../controller';
+import { ContractFields } from './TradePanel';
+
+function NumField({ label, value, onChange, step = 1, min = 0, suffix, hint, disabled }: {
+  label: string; value: number; onChange: (n: number) => void; step?: number; min?: number; suffix?: string; hint?: string; disabled?: boolean;
+}) {
+  const [txt, setTxt] = useState<string | null>(null);
+  return (
+    <div className="field">
+      <label>{label}{suffix ? ` (${suffix})` : ''}</label>
+      <input type="text" inputMode="decimal" className="num" disabled={disabled} value={txt ?? (value === 0 ? '' : String(value))} placeholder="Off"
+        onChange={(e) => {
+          setTxt(e.target.value);
+          const n = e.target.value.trim() === '' ? 0 : Number(e.target.value);
+          if (Number.isFinite(n) && n >= min) onChange(+n.toFixed(2));
+        }}
+        onBlur={() => setTxt(null)} step={step} />
+      {hint && <div className="hint">{hint}</div>}
+    </div>
+  );
+}
+
+function Equity({ data }: { data: number[] }) {
+  if (data.length < 2) return <div className="equity empty">P/L curve appears after the first trade</div>;
+  const w = 260;
+  const h = 64;
+  const min = Math.min(0, ...data);
+  const max = Math.max(0, ...data);
+  const span = max - min || 1;
+  const y = (v: number) => h - 4 - ((v - min) / span) * (h - 8);
+  const pts = data.map((v, i) => `${(i / (data.length - 1)) * w},${y(v)}`).join(' ');
+  const last = data[data.length - 1];
+  return (
+    <svg className="equity" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={`P/L curve, now ${last.toFixed(2)}`}>
+      <line x1="0" x2={w} y1={y(0)} y2={y(0)} stroke="var(--line)" strokeDasharray="3 3" />
+      <polyline points={pts} fill="none" stroke={last >= 0 ? 'var(--up)' : 'var(--down)'} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function RunView() {
+  const b = useBot();
+  const currency = useApp((s) => s.currency);
+  const tt = useTradeType();
+  const running = b.status !== 'idle';
+  const rate = b.stats.trades ? Math.round((b.stats.wins / b.stats.trades) * 100) : 0;
+  const sideLabel = tt.sides.find((s) => s.key === b.side)?.label || b.side;
+  if (!running && b.log.length === 0 && !b.stopMsg) return null;
+  return (
+    <section className="run-card" aria-live="polite">
+      <div className="run-head">
+        <span className={`run-state ${running ? 'on' : ''}`}>{running ? (b.status === 'stopping' ? 'Stopping' : 'Running') : 'Last run'}</span>
+        <b className={`num ${b.stats.profit >= 0 ? 'up-t' : 'down-t'}`}>{b.stats.profit >= 0 ? '+' : ''}{b.stats.profit.toFixed(2)} {currency}</b>
+      </div>
+      {running && b.phase && <div className="hint">{b.phase}</div>}
+      {!running && b.stopMsg && <div className="hint">{b.stopMsg}</div>}
+      <Equity data={b.equity} />
+      <div className="stat-grid">
+        <div><small>Trades</small><b className="num">{b.stats.trades}</b></div>
+        <div><small>Win rate</small><b className="num">{rate}%</b></div>
+        <div><small>Next stake</small><b className="num">{b.stake.toFixed(2)}</b></div>
+        <div><small>{running ? 'Side' : 'Loss streak'}</small><b className="num">{running ? sideLabel : b.stats.lossStreak}</b></div>
+      </div>
+      {b.log.length > 0 && (
+        <div className="run-log">
+          {b.log.slice(0, 40).map((r) => (
+            <div key={r.n} className="log-row">
+              <span className="num">#{r.n}</span>
+              <span>{tt.sides.find((s) => s.key === r.side)?.label || r.side}</span>
+              <span className="num">{r.stake.toFixed(2)}</span>
+              <span className={`num ${r.won == null ? '' : r.won ? 'up-t' : 'down-t'}`}>
+                {r.profit == null ? '…' : `${r.profit >= 0 ? '+' : ''}${r.profit.toFixed(2)}`}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RiskPreview() {
+  const cfg = useBot((b) => b.cfg);
+  const stake = useApp((s) => s.params.stake);
+  const currency = useApp((s) => s.currency);
+  const rows = useMemo(() => {
+    const c = { ...cfg.strategy, initialStake: stake };
+    let s = initialState(c);
+    let total = 0;
+    const out: { n: number; stake: number; total: number }[] = [];
+    for (let i = 1; i <= 8; i++) {
+      total += s.stake;
+      out.push({ n: i, stake: s.stake, total: Math.round(total * 100) / 100 });
+      s = nextState(c, s, false, -s.stake);
+    }
+    return out;
+  }, [cfg.strategy, stake]);
+  const breach = cfg.rules.stopLoss > 0 ? rows.find((r) => r.total > cfg.rules.stopLoss) : undefined;
+  return (
+    <details className="info-card preview">
+      <summary>Losing-streak preview</summary>
+      <div className="pv-grid">
+        <span>Loss #</span><span>Stake</span><span>Total risked</span>
+        {rows.map((r) => (
+          <span key={r.n} style={{ display: 'contents' }}>
+            <span className="num">{r.n}</span>
+            <span className="num">{r.stake.toFixed(2)}</span>
+            <span className={`num ${breach && r.n >= breach.n ? 'down-t' : ''}`}>{r.total.toFixed(2)}</span>
+          </span>
+        ))}
+      </div>
+      <div className="hint">
+        {breach
+          ? `With a ${cfg.rules.stopLoss} ${currency} stop loss, the bot stops after ${breach.n - 1} losses in a row — trade #${breach.n} (stake ${breach.stake.toFixed(2)}) would risk going past it.`
+          : cfg.rules.stopLoss > 0 ? 'Your stop loss is not reached within 8 losses.' : 'No stop loss set — losses are unbounded.'}
+      </div>
+    </details>
+  );
+}
+
+function ConfirmReal({ onOk, onCancel }: { onOk: () => void; onCancel: () => void }) {
+  const cfg = useBot((b) => b.cfg);
+  const accountId = useApp((s) => s.accountId);
+  const stake = useApp((s) => s.params.stake);
+  const currency = useApp((s) => s.currency);
+  const strat = STRATEGIES.find((s) => s.id === cfg.strategy.id)!;
+  return (
+    <div className="modal-bg" onClick={onCancel}>
+      <div className="modal" role="alertdialog" aria-labelledby="cr-t" onClick={(e) => e.stopPropagation()}>
+        <h2 id="cr-t">Run on a real account?</h2>
+        <p>Automate will place trades with real money on <b className="num">{accountId}</b> until a stop rule fires or you press Stop.</p>
+        <div className="info-card">
+          <div className="kv"><span>Strategy</span><b>{strat.label}</b></div>
+          <div className="kv"><span>Initial stake</span><b className="num">{stake.toFixed(2)} {currency}</b></div>
+          <div className="kv"><span>Take profit</span><b className="num">{cfg.rules.takeProfit || 'Off'}</b></div>
+          <div className="kv"><span>Stop loss</span><b className="num">{cfg.rules.stopLoss || 'Off'}</b></div>
+        </div>
+        <div className="row">
+          <button className="btn ghost" onClick={onCancel}>Cancel</button>
+          <button className="btn" onClick={onOk}>Start on real account</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function AutomatePanel() {
+  const tt = useTradeType();
+  const cfg = useBot((b) => b.cfg);
+  const status = useBot((b) => b.status);
+  const mode = useApp((s) => s.mode);
+  const accountId = useApp((s) => s.accountId);
+  const accounts = useApp((s) => s.accounts);
+  const params = useApp((s) => s.params);
+  const currency = useApp((s) => s.currency);
+  const [confirm, setConfirm] = useState(false);
+  const running = status !== 'idle';
+  const strat = STRATEGIES.find((s) => s.id === cfg.strategy.id)!;
+  const signalable = tt.sides.some((s) => tickOutcome(s.contractType, 0, 1, 2, 5) !== null);
+  const blocker = automateBlocker(tt);
+  const demo = isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
+  const side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
+  const setStrat = (p: Partial<typeof cfg.strategy>) => setBotCfg({ strategy: { ...cfg.strategy, ...p } });
+  const setRules = (p: Partial<typeof cfg.rules>) => setBotCfg({ rules: { ...cfg.rules, ...p } });
+  void params;
+
+  const run = () => {
+    if (mode !== 'authed') return void startBot();
+    if (!demo) setConfirm(true);
+    else void startBot();
+  };
+
+  return (
+    <>
+      <div className="panel-scroll">
+        <RunView />
+        <fieldset className="bot-cfg" disabled={running}>
+          <h5>Contract · {tt.label}</h5>
+          {tt.sides.length > 1 && (
+            <>
+              <div className="seg">
+                {tt.sides.map((s) => (
+                  <button key={s.key} className={side === s.key ? 'on' : ''} onClick={() => setBotCfg({ side: s.key })}>{s.label}</button>
+                ))}
+              </div>
+              <div className="chips">
+                {([['fixed', 'Always this side'], ['alternate', 'Alternate'], ['switch_on_loss', 'Switch after a loss']] as [SideMode, string][]).map(([m, l]) => (
+                  <button key={m} className={`chip ${cfg.sideMode === m ? 'on' : ''}`} onClick={() => setBotCfg({ sideMode: m })}>{l}</button>
+                ))}
+              </div>
+            </>
+          )}
+          <ContractFields stakeLabel="Initial stake" />
+
+          <h5>Strategy</h5>
+          <div className="strat-list">
+            {STRATEGIES.map((s) => (
+              <button key={s.id} className={`strat ${s.id === cfg.strategy.id ? 'on' : ''}`} onClick={() => setStrat({ id: s.id })}>{s.label}</button>
+            ))}
+          </div>
+          <div className="hint">{strat.blurb}</div>
+          {strat.knob === 'multiplier' && (
+            <div className="chips">
+              {[1.5, 2, 2.1, 2.5, 3].map((m) => (
+                <button key={m} className={`chip ${cfg.strategy.multiplier === m ? 'on' : ''}`} onClick={() => setStrat({ multiplier: m })}>x{m}</button>
+              ))}
+            </div>
+          )}
+          {strat.knob === 'unit' && <NumField label="Unit" suffix={currency} value={cfg.strategy.unit} onChange={(n) => setStrat({ unit: n || 1 })} />}
+          {strat.knob === 'wins' && <NumField label="Reset after wins in a row" value={cfg.strategy.parolWins} onChange={(n) => setStrat({ parolWins: Math.max(1, Math.round(n)) })} />}
+          {strat.id !== 'fixed' && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
+          {strat.id !== 'fixed' && <RiskPreview />}
+
+          <h5>Entry signal</h5>
+          {signalable ? (
+            <>
+              <div className="chips">
+                {([['immediate', 'Trade continuously'], ['after_misses', 'After N misses'], ['after_hits', 'After N hits']] as [EntryMode, string][]).map(([m, l]) => (
+                  <button key={m} className={`chip ${cfg.entryMode === m ? 'on' : ''}`} onClick={() => setBotCfg({ entryMode: m })}>{l}</button>
+                ))}
+              </div>
+              {cfg.entryMode !== 'immediate' && (
+                <>
+                  <NumField label="N ticks in a row" value={cfg.entryN} onChange={(n) => setBotCfg({ entryN: Math.max(1, Math.min(20, Math.round(n))) })} />
+                  <div className="hint">
+                    Each tick is scored as if a 1-tick {tt.label} trade on your side had been placed. The bot enters only after
+                    {cfg.entryMode === 'after_misses' ? ' that prediction missed' : ' that prediction hit'} {cfg.entryN} times in a row.
+                  </div>
+                </>
+              )}
+            </>
+          ) : (
+            <div className="hint">Signals are available for digit and Rise/Fall contracts. {tt.label} trades continuously.</div>
+          )}
+
+          <h5>Risk management</h5>
+          <div className="row">
+            <NumField label="Take profit" suffix={currency} value={cfg.rules.takeProfit} onChange={(n) => setRules({ takeProfit: n })} />
+            <NumField label="Stop loss" suffix={currency} value={cfg.rules.stopLoss} onChange={(n) => setRules({ stopLoss: n })} />
+          </div>
+          <div className="row">
+            <NumField label="Max trades" value={cfg.rules.maxTrades} onChange={(n) => setRules({ maxTrades: Math.round(n) })} />
+            <NumField label="Max losses in a row" value={cfg.rules.maxConsecutiveLosses} onChange={(n) => setRules({ maxConsecutiveLosses: Math.round(n) })} />
+          </div>
+          <div className="row">
+            <NumField label="Time limit" suffix="min" value={cfg.rules.maxMinutes} onChange={(n) => setRules({ maxMinutes: n })} />
+            <NumField label="Pause after losses" value={cfg.cooldownAfter} onChange={(n) => setBotCfg({ cooldownAfter: Math.round(n) })} />
+          </div>
+          {cfg.cooldownAfter > 0 && (
+            <NumField label="Pause length" suffix="sec" value={cfg.cooldownSec} onChange={(n) => setBotCfg({ cooldownSec: Math.max(1, Math.round(n)) })} />
+          )}
+          <div className="hint">Always on: the bot stops if the connection drops, or if you change the account, market or trade type.</div>
+        </fieldset>
+      </div>
+      <div className="buy-area">
+        {blocker && <div className="buy-err">{blocker}</div>}
+        {mode === 'authed' && !running && (
+          <div className="kv"><span>Account</span><b className={demo ? 'demo-t' : 'real-t'}>{demo ? 'Demo' : 'REAL'} · {accountId}</b></div>
+        )}
+        {running ? (
+          <button className="buy-btn down" onClick={() => stopBot('Stopped by you')} disabled={status === 'stopping'}>
+            <span className="l"><span>{status === 'stopping' ? 'Stopping…' : 'Stop'}</span></span>
+            <span className="r"><small>Open trade finishes first</small></span>
+          </button>
+        ) : (
+          <button className="buy-btn neutral" onClick={run} disabled={!!blocker}>
+            <span className="l"><span>▶ Run</span><small>{mode === 'authed' ? strat.label : 'Log in to automate'}</small></span>
+            <span className="r"><small>Initial stake</small><b className="num">{params.stake.toFixed(2)} {currency}</b></span>
+          </button>
+        )}
+      </div>
+      {confirm && <ConfirmReal onCancel={() => setConfirm(false)} onOk={() => { setConfirm(false); void startBot(); }} />}
+    </>
+  );
+}

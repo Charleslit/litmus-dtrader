@@ -381,3 +381,64 @@ input { font: inherit; color: inherit; }
   .acct-btn .t span.id { display: none; }
   .toasts { left: 8px; right: 8px; bottom: 120px; align-items: stretch; }
 }
+
+/* ------------------------------------------------------------- automate */
+.panel-tabs { margin: 12px 14px 0; flex: none; }
+.panel-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--up); box-shadow: 0 0 0 0 var(--up); animation: pulse 1.4s infinite; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 6px transparent; } }
+.bot-cfg { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.bot-cfg:disabled { opacity: .6; }
+.bot-cfg h5 { margin: 8px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text); padding-top: 10px; border-top: 1px solid var(--line); }
+.bot-cfg h5:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.strat-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.strat { padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 12.5px; text-align: left; border: 1px solid transparent; }
+.strat.on { border-color: var(--text); background: var(--surface); font-weight: 600; }
+.preview summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.pv-grid { display: grid; grid-template-columns: auto 1fr 1fr; gap: 3px 12px; margin: 8px 0 6px; font-size: 12px; }
+.pv-grid > span:nth-child(-n+3) { color: var(--text-3); font-size: 11px; }
+.run-card { background: var(--surface-2); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.run-head { display: flex; justify-content: space-between; align-items: center; }
+.run-head b { font-size: 18px; }
+.run-state { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); display: inline-flex; align-items: center; gap: 6px; }
+.run-state.on { color: var(--up); }
+.run-state.on::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--up); animation: pulse 1.4s infinite; }
+.equity { width: 100%; height: 64px; display: block; }
+.equity.empty { height: auto; font-size: 11.5px; color: var(--text-3); padding: 8px 0; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.stat-grid div { display: flex; flex-direction: column; }
+.stat-grid small { font-size: 10.5px; color: var(--text-3); }
+.stat-grid b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-log { max-height: 180px; overflow-y: auto; border-top: 1px solid var(--line); padding-top: 6px; }
+.log-row { display: grid; grid-template-columns: 34px 1fr 56px 60px; font-size: 12px; padding: 3px 0; }
+.log-row span:nth-child(n+3) { text-align: right; }
+.demo-t { color: var(--warn); }
+.real-t { color: var(--down); }
+
+/* ------------------------------------------------------------- reports */
+.reports { grid-column: 2 / 4; grid-row: 2; margin: 8px 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.reports-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.reports-head h2 { margin: 0 8px 0 0; font-size: 17px; }
+.reports-body { overflow: auto; flex: 1; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.tbl th { position: sticky; top: 0; background: var(--surface); text-align: left; font-weight: 600; color: var(--text-2); padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tbl td { padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tbl td.r, .tbl th.r { text-align: right; }
+.tbl tr:hover td { background: var(--surface-2); }
+.tbl .desc { white-space: normal; min-width: 260px; color: var(--text-2); }
+
+/* ------------------------------------------------------------- chart chrome */
+.chart-top { position: absolute; top: 12px; right: 84px; z-index: 3; display: flex; gap: 6px; }
+.chart-top select, .chart-top button { height: 30px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: 12px; padding: 0 8px; }
+.zoom { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; gap: 6px; }
+.zoom button { width: 30px; height: 30px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--line); color: var(--text-2); font-size: 15px; }
+.footer-time { font-size: 11px; color: var(--text-3); display: flex; gap: 6px; align-items: center; padding: 0 6px; white-space: nowrap; }
+.hint { font-size: 11.5px; color: var(--text-3); line-height: 1.45; }
+.chart-wrap:fullscreen { border-radius: 0; margin: 0; }
+@media (max-width: 760px) {
+  .reports { grid-column: 1; grid-row: 2 / 4; }
+  .chart-top { right: 70px; }
+  .zoom { display: none; }
+  .footer-time { display: none; }
+  .strat-list { grid-template-columns: 1fr; }
+}
