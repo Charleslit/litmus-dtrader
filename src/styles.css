@@ -440,5 +440,6 @@ input { font: inherit; color: inherit; }
   .chart-top { right: 70px; }
   .zoom { display: none; }
   .footer-time { display: none; }
+  .digit-tape span:nth-child(-n+4) { display: none; }
   .strat-list { grid-template-columns: 1fr; }
 }
