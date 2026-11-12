@@ -14,6 +14,8 @@ import {
 } from './lib/strategies';
 import { predict, stakeForBalance, PLATFORM_STRATEGIES, type Candidate, type PlatformStrategyId } from './lib/platformSignals';
 import { isDemoAccount } from './lib/config';
+import { useScores } from './scoreboard';
+import { measuredEV } from './lib/scoring';
 import { ladderDecision, contractFamilyKey, rideContractDefaults, type LastFill } from './lib/ladder';
 
 export const CONTRACT_LABEL: Record<string, string> = {
@@ -163,7 +165,7 @@ function candidateRequest(c: Candidate, stake: number): Record<string, any> {
 }
 
 /** Waits for a confident platform signal; in Auto, prices each and takes the best expected value. */
-async function waitForPlatformSignal(choice: PlatformStrategyId | 'auto', stake: number, signal: AbortSignal): Promise<{ c: Candidate; proposal: any; ev: number } | null> {
+async function waitForPlatformSignal(choice: PlatformStrategyId | 'auto', stake: number, signal: AbortSignal): Promise<{ c: Candidate; proposal: any; ev: number; p: number } | null> {
   let lastTime = 0;
   while (!signal.aborted) {
     const t = useApp.getState().ticks.at(-1)?.time ?? 0;
@@ -181,16 +183,18 @@ async function waitForPlatformSignal(choice: PlatformStrategyId | 'auto', stake:
             const pr: any = (await api.send(candidateRequest(c, stake))).proposal;
             const ask = Number(pr.ask_price);
             const payout = Number(pr.payout);
-            const implied = payout > 0 ? ask / payout : 1;
+            if (!(payout > 0 && ask > 0)) return null;
+            const implied = ask / payout;
             // Touch: the engine only trades when Deriv prices it near 50% (30–70%).
             if (c.strategy === 'touch' && (implied < 0.3 || implied > 0.7)) return null;
-            const p = c.strategy === 'touch' ? implied : c.pWin;
-            return { c, proposal: pr, ev: payout > 0 ? (p * payout) / ask - 1 : -1 };
+            // Rank by what each strategy has actually won on this market, not its own claim.
+            const m = measuredEV(c, useScores.getState().tallies, payout / ask - 1, implied);
+            return { c, proposal: pr, ev: m.ev, p: m.p };
           } catch {
             return null;
           }
         }));
-        const ok = priced.filter((x): x is { c: Candidate; proposal: any; ev: number } => !!x).sort((a, b) => b.ev - a.ev);
+        const ok = priced.filter((x): x is { c: Candidate; proposal: any; ev: number; p: number } => !!x).sort((a, b) => b.ev - a.ev);
         if (ok.length && !signal.aborted) return ok[0];
       }
     }
@@ -327,7 +331,7 @@ export async function startBot() {
           sig.c = { ...sig.c, duration: d.duration };
         }
         side = CONTRACT_LABEL[contractType] || contractType;
-        note = `${PLATFORM_STRATEGIES.find((x) => x.id === sig.c.strategy)!.label}: ${sig.c.reason} · EV ${(sig.ev * 100).toFixed(1)}%`;
+        note = `${PLATFORM_STRATEGIES.find((x) => x.id === sig.c.strategy)!.label}: ${sig.c.reason} · measured ${(sig.p * 100).toFixed(1)}% · EV ${(sig.ev * 100).toFixed(1)}%`;
         durTicks = sig.c.duration;
         priced = sig.proposal;
         useBot.setState({ side, stake: strat.stake });

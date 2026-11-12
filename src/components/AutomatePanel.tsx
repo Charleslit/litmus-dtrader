@@ -3,6 +3,8 @@ import { useApp } from '../store';
 import { useTradeType } from '../hooks';
 import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL } from '../automate';
 import { PLATFORM_STRATEGIES, CONFIDENT_P, stakeForBalance } from '../lib/platformSignals';
+import { useScores } from '../scoreboard';
+import { measuredRate, baseRate } from '../lib/scoring';
 import { ladderDecision, RIDE } from '../lib/ladder';
 import { STRATEGIES, initialState, nextState, tickOutcome, lockedProfit, type EntryMode, type SideMode, type StrategyId } from '../lib/strategies';
 import { isDemoAccount } from '../controller';
@@ -152,11 +154,12 @@ function SignalBoard() {
   const off = useApp((s) => s.disabledContracts);
   useApp((s) => s.ticks.at(-1)?.time); // re-render every tick
   const cands = currentCandidates('auto');
+  const tallies = useScores((s) => s.tallies);
   const pick = (id: typeof cfg.platform) => setBotCfg({ platform: id });
   return (
     <div className="board">
       <button className={`board-row auto ${cfg.platform === 'auto' ? 'on' : ''}`} onClick={() => pick('auto')}>
-        <span className="nm">Platform Auto<small>Every strategy below; prices each signal live and takes the best expected value</small></span>
+        <span className="nm">Platform Auto<small>Every strategy below; ranks each live signal by its measured win rate on this market and takes the best expected value</small></span>
       </button>
       {PLATFORM_STRATEGIES.map((ps) => {
         const disabled = ps.contracts.every((c) => off.includes(c));
@@ -167,13 +170,19 @@ function SignalBoard() {
             {!disabled && c && (
               <span className={`sig ${c.confident ? 'go' : ''}`}>
                 <b>{CONTRACT_LABEL[c.contractType] || c.contractType}{c.barrier && !/^\+/.test(c.barrier) ? ` ${c.barrier}` : ''}</b>
-                <small className="num">{ps.id === 'touch' || ps.id === 'over4' || ps.id === 'over1_under8' ? (c.confident ? 'ready' : 'wait') : `${(c.pWin * 100).toFixed(1)}%`}</small>
+                <small className="num">{ps.id === 'touch' || ps.id === 'over4' || ps.id === 'over1_under8' ? (c.confident ? 'ready' : 'wait') : `model ${(c.pWin * 100).toFixed(1)}%`}</small>
+              </span>
+            )}
+            {!disabled && ps.id !== 'touch' && (
+              <span className="measured num" title="Win rate of this strategy's confident signals on this market, blended with the no-skill base rate until there is enough data">
+                <b>{c ? (measuredRate(tallies[ps.id], baseRate(c)) * 100).toFixed(1) : tallies[ps.id] ? ((tallies[ps.id]!.w / tallies[ps.id]!.n) * 100).toFixed(1) : '—'}%</b>
+                <small>{Math.round(tallies[ps.id]?.n ?? 0)} scored</small>
               </span>
             )}
           </button>
         );
       })}
-      <div className="hint">Same rules as the Signal Engine (fires at P ≥ {(CONFIDENT_P * 100).toFixed(1)}%). Trades run on the market selected above, one at a time.</div>
+      <div className="hint">Same rules as the Signal Engine (fires at model P ≥ {(CONFIDENT_P * 100).toFixed(1)}%). The right-hand column is what each strategy has actually won here — Auto ranks by that. Trades run on the market selected above, one at a time.</div>
     </div>
   );
 }
