@@ -4,7 +4,7 @@ import { useTradeType } from '../hooks';
 import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL } from '../automate';
 import { PLATFORM_STRATEGIES, CONFIDENT_P, stakeForBalance } from '../lib/platformSignals';
 import { ladderDecision, RIDE } from '../lib/ladder';
-import { STRATEGIES, initialState, nextState, tickOutcome, type EntryMode, type SideMode } from '../lib/strategies';
+import { STRATEGIES, initialState, nextState, tickOutcome, lockedProfit, type EntryMode, type SideMode, type StrategyId } from '../lib/strategies';
 import { isDemoAccount } from '../controller';
 import { ContractFields, StakeField } from './TradePanel';
 
@@ -49,6 +49,56 @@ function Equity({ data }: { data: number[] }) {
   );
 }
 
+function LockLine() {
+  const rules = useBot((b) => b.cfg.rules);
+  const stats = useBot((b) => b.stats);
+  const currency = useApp((s) => s.currency);
+  if (!(rules.lockArm && rules.lockArm > 0)) return null;
+  const lock = lockedProfit(rules, stats);
+  return (
+    <div className={`lock-line ${lock !== null ? 'on' : ''}`}>
+      🔒 {lock !== null
+        ? <>Locked <b className="num">+{lock.toFixed(2)} {currency}</b> · best +{(stats.peak ?? 0).toFixed(2)}</>
+        : <>Lock arms at <b className="num">+{rules.lockArm.toFixed(2)}</b> (keeps {rules.lockKeepPct ?? 50}% of the best)</>}
+    </div>
+  );
+}
+
+/** Ride & Lock: what a winning streak does to the stake, at the current base. */
+function RideLockPreview() {
+  const cfg = useBot((b) => b.cfg);
+  const base = useApp((s) => s.params.stake);
+  const currency = useApp((s) => s.currency);
+  const c = { ...cfg.strategy, initialStake: base };
+  const rows: { n: number; stake: number; pot: number; profit: number }[] = [];
+  let s = initialState(c);
+  let banked = 0;
+  for (let i = 1; i <= (c.bankAfter ?? 2); i++) {
+    const profit = Math.round(s.stake * 0.953 * 100) / 100;
+    rows.push({ n: i, stake: s.stake, pot: s.pot ?? 0, profit });
+    banked += profit;
+    s = nextState(c, s, true, profit);
+  }
+  return (
+    <div className="info-card">
+      <div className="pv-grid">
+        <span>Win #</span><span>Stake</span><span>Profit</span>
+        {rows.map((r) => (
+          <span key={r.n} style={{ display: 'contents' }}>
+            <span className="num">{r.n}</span>
+            <span className="num">{r.stake.toFixed(2)}{r.pot > 0 ? ` (${base.toFixed(2)}+${r.pot.toFixed(2)})` : ''}</span>
+            <span className="num up-t">+{r.profit.toFixed(2)}</span>
+          </span>
+        ))}
+      </div>
+      <div className="hint">
+        After {rows.length} wins in a row <b className="up-t">+{banked.toFixed(2)} {currency}</b> is banked and the stake returns to {base.toFixed(2)}.
+        A loss on a ride costs the base plus the pot — never more than you won on that streak plus one base stake.
+      </div>
+    </div>
+  );
+}
+
 function RunView() {
   const b = useBot();
   const currency = useApp((s) => s.currency);
@@ -64,6 +114,7 @@ function RunView() {
         <b className={`num ${b.stats.profit >= 0 ? 'up-t' : 'down-t'}`}>{b.stats.profit >= 0 ? '+' : ''}{b.stats.profit.toFixed(2)} {currency}</b>
       </div>
       {running && b.phase && <div className="hint">{b.phase}</div>}
+      <LockLine />
       {!running && b.stopMsg && <div className="hint">{b.stopMsg}</div>}
       <Equity data={b.equity} />
       <div className="stat-grid">
@@ -238,6 +289,16 @@ export default function AutomatePanel() {
   const setRules = (p: Partial<typeof cfg.rules>) => setBotCfg({ rules: { ...cfg.rules, ...p } });
   void params;
 
+  const pickStrategy = (id: StrategyId) => {
+    if (id === 'ride_lock') {
+      // The simulated sweet spot: bank after 2 wins, lock from +10 keeping 50%, stop loss 20.
+      setBotCfg({
+        strategy: { ...cfg.strategy, id, bankAfter: cfg.strategy.bankAfter ?? 2 },
+        rules: { ...cfg.rules, lockArm: cfg.rules.lockArm || 10, lockKeepPct: cfg.rules.lockKeepPct || 50, stopLoss: cfg.rules.stopLoss || 20 },
+      });
+    } else setStrat({ id });
+  };
+
   const run = () => {
     if (mode !== 'authed') return void startBot();
     if (!demo) setConfirm(true);
@@ -283,7 +344,7 @@ export default function AutomatePanel() {
           <h5>Strategy</h5>
           <div className="strat-list">
             {STRATEGIES.map((s) => (
-              <button key={s.id} className={`strat ${s.id === cfg.strategy.id ? 'on' : ''}`} onClick={() => setStrat({ id: s.id })}>{s.label}</button>
+              <button key={s.id} className={`strat ${s.id === cfg.strategy.id ? 'on' : ''} ${s.id === 'ride_lock' ? 'rec' : ''}`} onClick={() => pickStrategy(s.id)}>{s.label}</button>
             ))}
           </div>
           <div className="hint">{strat.blurb}</div>
@@ -295,9 +356,22 @@ export default function AutomatePanel() {
             </div>
           )}
           {strat.knob === 'unit' && <NumField label="Unit" suffix={currency} value={cfg.strategy.unit} onChange={(n) => setStrat({ unit: n || 1 })} />}
+          {strat.knob === 'rides' && (
+            <>
+              <div className="kv"><span>Bank after wins in a row</span></div>
+              <div className="chips">
+                {[1, 2, 3, 4].map((n) => (
+                  <button key={n} className={`chip ${(cfg.strategy.bankAfter ?? 2) === n ? 'on' : ''}`} onClick={() => setStrat({ bankAfter: n })}>
+                    {n}{n === 2 ? ' · recommended' : ''}
+                  </button>
+                ))}
+              </div>
+              <RideLockPreview />
+            </>
+          )}
           {strat.knob === 'wins' && <NumField label="Reset after wins in a row" value={cfg.strategy.parolWins} onChange={(n) => setStrat({ parolWins: Math.max(1, Math.round(n)) })} />}
-          {strat.id !== 'fixed' && !BALANCE_SIZED.includes(strat.id) && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
-          {BALANCE_SIZED.includes(strat.id) ? <LadderPreview /> : strat.id !== 'fixed' && <RiskPreview />}
+          {strat.id !== 'fixed' && strat.id !== 'ride_lock' && !BALANCE_SIZED.includes(strat.id) && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
+          {BALANCE_SIZED.includes(strat.id) ? <LadderPreview /> : strat.id !== 'fixed' && strat.id !== 'ride_lock' && <RiskPreview />}
 
           {cfg.source === 'manual' && <h5>Entry signal</h5>}
           {cfg.source === 'platform' ? null : signalable ? (
@@ -322,6 +396,12 @@ export default function AutomatePanel() {
           )}
 
           <h5>Risk management</h5>
+          <div className="row">
+            <NumField label="Profit lock from" suffix={currency} value={cfg.rules.lockArm ?? 0} onChange={(n) => setRules({ lockArm: n })}
+              hint="Arms once session profit reaches this" />
+            <NumField label="Keep % of best" value={cfg.rules.lockKeepPct ?? 50} onChange={(n) => setRules({ lockKeepPct: Math.min(95, Math.max(10, Math.round(n || 50))) })}
+              hint="Stops if profit falls back to this share" />
+          </div>
           <div className="row">
             <NumField label="Take profit" suffix={currency} value={cfg.rules.takeProfit} onChange={(n) => setRules({ takeProfit: n })} />
             <NumField label="Stop loss" suffix={currency} value={cfg.rules.stopLoss} onChange={(n) => setRules({ stopLoss: n })} />

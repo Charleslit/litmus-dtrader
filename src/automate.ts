@@ -67,12 +67,12 @@ interface BotState {
 const DEFAULT_CFG: BotConfig = {
   source: 'manual',
   platform: 'auto',
-  strategy: { id: 'martingale', initialStake: 1, multiplier: 2, unit: 1, parolWins: 3, maxStake: 0 },
+  strategy: { id: 'ride_lock', initialStake: 1, multiplier: 2, unit: 1, parolWins: 3, maxStake: 0, bankAfter: 2 },
   side: '',
   sideMode: 'fixed',
   entryMode: 'immediate',
   entryN: 3,
-  rules: { takeProfit: 10, stopLoss: 10, maxTrades: 0, maxConsecutiveLosses: 0, maxMinutes: 0 },
+  rules: { takeProfit: 0, stopLoss: 20, maxTrades: 0, maxConsecutiveLosses: 0, maxMinutes: 0, lockArm: 10, lockKeepPct: 50 },
   cooldownAfter: 0,
   cooldownSec: 30,
 };
@@ -374,6 +374,7 @@ export async function startBot() {
       lastFill = { stake: Number(buy.buy_price), profit, won, at: Date.now(), contractType };
       stats.trades++;
       stats.profit = Math.round((stats.profit + profit) * 100) / 100;
+      stats.peak = Math.max(stats.peak ?? 0, stats.profit);
       if (won) { stats.wins++; stats.lossStreak = 0; } else { stats.losses++; stats.lossStreak++; }
       strat = nextState(cfg.strategy, strat, won, profit);
       useBot.setState((b) => ({

@@ -2,17 +2,18 @@
  * Automate: stake strategies, entry signals and stop rules. Pure logic, unit-tested.
  */
 
-export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci' | 'balance_tiers' | 'house_ladder' | 'rider';
+export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci' | 'balance_tiers' | 'house_ladder' | 'rider' | 'ride_lock';
 
 export interface StrategyDef {
   id: StrategyId;
   label: string;
   blurb: string;
   /** Which tuning field the strategy uses. */
-  knob: 'none' | 'multiplier' | 'unit' | 'wins';
+  knob: 'none' | 'multiplier' | 'unit' | 'wins' | 'rides';
 }
 
 export const STRATEGIES: StrategyDef[] = [
+  { id: 'ride_lock', label: 'Ride & Lock', knob: 'rides', blurb: 'Rides the profit: after a win the next stake is your base plus everything won since the last bank. After N wins in a row the pot is banked and you go back to the base; any loss also drops back to the base. Pair it with the profit lock below.' },
   { id: 'fixed', label: 'Fixed stake', knob: 'none', blurb: 'Same stake every trade. Lowest risk.' },
   { id: 'martingale', label: 'Martingale', knob: 'multiplier', blurb: 'Multiply the stake after a loss, reset after a win. Recovers losses fast, but stakes grow quickly.' },
   { id: 'dalembert', label: "D'Alembert", knob: 'unit', blurb: 'Add one unit after a loss, remove one after a win. Gentler than Martingale.' },
@@ -33,6 +34,8 @@ export interface StrategyConfig {
   unit: number;
   /** Paroli: reset after this many wins in a row. */
   parolWins: number;
+  /** Ride & Lock: bank the pot after this many wins in a row. */
+  bankAfter?: number;
   /** Stakes are capped here; at the cap the stake resets to initial. 0 = no cap. */
   maxStake: number;
 }
@@ -45,10 +48,13 @@ export interface StrategyState {
   winRun: number;
   /** Oscar: P/L of the current cycle. */
   cycleProfit: number;
+  /** Ride & Lock: profit riding on top of the base, and wins in the current ride. */
+  pot?: number;
+  rideWins?: number;
 }
 
 export function initialState(cfg: StrategyConfig): StrategyState {
-  return { stake: round2(cfg.initialStake), fibIndex: 0, winRun: 0, cycleProfit: 0 };
+  return { stake: round2(cfg.initialStake), fibIndex: 0, winRun: 0, cycleProfit: 0, pot: 0, rideWins: 0 };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -99,6 +105,22 @@ export function nextState(cfg: StrategyConfig, s: StrategyState, won: boolean, p
         if (won && st > needed && needed > 0) st = Math.max(base, needed);
         n = { ...n, stake: st, cycleProfit: cycle };
       }
+      break;
+    }
+    case 'ride_lock': {
+      const wins = won ? (s.rideWins ?? 0) + 1 : 0;
+      let pot = won ? (s.pot ?? 0) + Math.max(0, profit) : 0;
+      if (wins >= Math.max(1, cfg.bankAfter ?? 2)) {
+        // Bank it: the pot stays in the balance, the stake goes back to the base.
+        n.pot = 0;
+        n.rideWins = 0;
+        n.stake = base;
+        break;
+      }
+      pot = round2(pot);
+      n.pot = pot;
+      n.rideWins = wins;
+      n.stake = base + pot;
       break;
     }
     case 'fibonacci': {
@@ -179,6 +201,10 @@ export interface StopRules {
   maxTrades: number; // 0 = off
   maxConsecutiveLosses: number; // 0 = off
   maxMinutes: number; // 0 = off
+  /** Trailing profit lock: arms once session profit reaches this (0 = off) … */
+  lockArm?: number;
+  /** … then stops if profit falls back to this % of the best profit reached. */
+  lockKeepPct?: number;
 }
 
 export interface RunStats {
@@ -188,10 +214,22 @@ export interface RunStats {
   profit: number;
   lossStreak: number;
   startedAt: number;
+  /** Best session profit reached (for the profit lock). */
+  peak?: number;
+}
+
+/** Profit currently protected by the trailing lock, or null when not armed. */
+export function lockedProfit(r: StopRules, st: RunStats): number | null {
+  const arm = r.lockArm ?? 0;
+  const peak = st.peak ?? Math.max(0, st.profit);
+  if (!(arm > 0) || peak < arm) return null;
+  return Math.round(peak * Math.min(100, Math.max(0, r.lockKeepPct ?? 50))) / 100;
 }
 
 export function stopReason(r: StopRules, st: RunStats, now = Date.now(), nextStake = 0): string | null {
   if (r.takeProfit > 0 && st.profit >= r.takeProfit) return `Take profit reached (+${st.profit.toFixed(2)})`;
+  const lock = lockedProfit(r, st);
+  if (lock !== null && st.profit <= lock) return `Profit lock: banked ${st.profit >= 0 ? '+' : ''}${st.profit.toFixed(2)} (best was +${(st.peak ?? 0).toFixed(2)})`;
   if (r.stopLoss > 0 && st.profit <= -r.stopLoss) return `Stop loss reached (${st.profit.toFixed(2)})`;
   // Don't open a trade that could push the loss past the stop-loss.
   if (r.stopLoss > 0 && nextStake > 0 && st.profit - nextStake < -r.stopLoss - 1e-9) {

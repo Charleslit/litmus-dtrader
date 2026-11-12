@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { initialState, nextState, nextSide, tickOutcome, entryReady, trailingRun, stopReason, type StrategyConfig } from './strategies';
+import { initialState, nextState, nextSide, tickOutcome, entryReady, trailingRun, stopReason, lockedProfit, type StrategyConfig } from './strategies';
 
 const cfg = (o: Partial<StrategyConfig>): StrategyConfig => ({
   id: 'fixed', initialStake: 1, multiplier: 2, unit: 1, parolWins: 3, maxStake: 0, ...o,
@@ -81,3 +81,33 @@ describe('stop rules', () => {
     expect(stopReason(off, base, 0, 100)).toBeNull();
   });
 });
+
+describe('Ride & Lock', () => {
+  const c = cfg({ id: 'ride_lock', initialStake: 3, bankAfter: 2 });
+  it('rides base + profit, banks after 2 wins in a row', () => {
+    // 3 wins (+2.86) → 5.86; wins again → banked → back to 3
+    expect(play(c, [true, true], 0.953)).toEqual([3, 5.86, 3]);
+  });
+  it('a loss drops straight back to the base', () => {
+    expect(play(c, [true, false, true], 0.953)).toEqual([3, 5.86, 3, 5.86]);
+  });
+  it('bank after 3 compounds the pot once more', () => {
+    // 3 → 5.86 → 5.86 wins +5.58 → pot 8.44 → 11.44 → banked
+    expect(play(cfg({ id: 'ride_lock', initialStake: 3, bankAfter: 3 }), [true, true, true], 0.953)).toEqual([3, 5.86, 11.44, 3]);
+  });
+});
+
+describe('trailing profit lock', () => {
+  const rules = { takeProfit: 0, stopLoss: 20, maxTrades: 0, maxConsecutiveLosses: 0, maxMinutes: 0, lockArm: 10, lockKeepPct: 50 };
+  const st = (profit: number, peak: number) => ({ trades: 5, wins: 3, losses: 2, profit, lossStreak: 0, startedAt: 0, peak });
+  it('is not armed below the trigger', () => {
+    expect(lockedProfit(rules, st(8, 9))).toBeNull();
+    expect(stopReason(rules, st(1, 9), 0)).toBeNull();
+  });
+  it('protects half the peak once armed', () => {
+    expect(lockedProfit(rules, st(12, 14))).toBe(7);
+    expect(stopReason(rules, st(8, 14), 0)).toBeNull();
+    expect(stopReason(rules, st(7, 14), 0)).toMatch(/Profit lock: banked \+7.00 \(best was \+14.00\)/);
+  });
+});
+
