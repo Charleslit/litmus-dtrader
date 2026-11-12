@@ -13,7 +13,7 @@ export interface StrategyDef {
 }
 
 export const STRATEGIES: StrategyDef[] = [
-  { id: 'ride_lock', label: 'Ride & Lock', knob: 'rides', blurb: 'Rides the profit: after a win the next stake is your base plus everything won since the last bank. After N wins in a row the pot is banked and you go back to the base; any loss also drops back to the base. Pair it with the profit lock below.' },
+  { id: 'ride_lock', label: 'Ride & Lock', knob: 'rides', blurb: 'Profit-only rides: after a win the next stake is only the profit — your base is never in a ride. Wins keep compounding the pot for up to N rides, then it is banked. A lost ride gives back only that profit. Pair it with the profit lock below.' },
   { id: 'fixed', label: 'Fixed stake', knob: 'none', blurb: 'Same stake every trade. Lowest risk.' },
   { id: 'martingale', label: 'Martingale', knob: 'multiplier', blurb: 'Multiply the stake after a loss, reset after a win. Recovers losses fast, but stakes grow quickly.' },
   { id: 'dalembert', label: "D'Alembert", knob: 'unit', blurb: 'Add one unit after a loss, remove one after a win. Gentler than Martingale.' },
@@ -34,7 +34,7 @@ export interface StrategyConfig {
   unit: number;
   /** Paroli: reset after this many wins in a row. */
   parolWins: number;
-  /** Ride & Lock: bank the pot after this many wins in a row. */
+  /** Ride & Lock: maximum ridden (profit-only) trades before banking. */
   bankAfter?: number;
   /** Stakes are capped here; at the cap the stake resets to initial. 0 = no cap. */
   maxStake: number;
@@ -58,6 +58,8 @@ export function initialState(cfg: StrategyConfig): StrategyState {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** Deriv's smallest stake; a pot below this is banked instead of ridden. */
+export const MIN_STAKE = 0.35;
 
 function fib(i: number) {
   let a = 1;
@@ -108,19 +110,22 @@ export function nextState(cfg: StrategyConfig, s: StrategyState, won: boolean, p
       break;
     }
     case 'ride_lock': {
-      const wins = won ? (s.rideWins ?? 0) + 1 : 0;
-      let pot = won ? (s.pot ?? 0) + Math.max(0, profit) : 0;
-      if (wins >= Math.max(1, cfg.bankAfter ?? 2)) {
-        // Bank it: the pot stays in the balance, the stake goes back to the base.
-        n.pot = 0;
-        n.rideWins = 0;
-        n.stake = base;
-        break;
+      // Profit-only: a ride stakes only the pot (profit), never the base.
+      const maxRides = Math.max(0, cfg.bankAfter ?? 2);
+      const wasRide = (s.pot ?? 0) >= MIN_STAKE;
+      let pot = 0;
+      let rides = 0;
+      if (won && wasRide) {
+        rides = (s.rideWins ?? 0) + 1;
+        pot = rides >= maxRides ? 0 : round2((s.pot ?? 0) + Math.max(0, profit)); // max rides → bank
+        if (pot === 0) rides = 0;
+      } else if (won && maxRides > 0) {
+        pot = round2(Math.max(0, profit)); // base win → its profit becomes the first ride
       }
-      pot = round2(pot);
+      if (pot < MIN_STAKE) { pot = 0; rides = 0; } // too small to ride: bank it
       n.pot = pot;
-      n.rideWins = wins;
-      n.stake = base + pot;
+      n.rideWins = rides;
+      n.stake = pot > 0 ? pot : base;
       break;
     }
     case 'fibonacci': {

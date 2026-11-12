@@ -82,18 +82,24 @@ describe('stop rules', () => {
   });
 });
 
-describe('Ride & Lock', () => {
-  const c = cfg({ id: 'ride_lock', initialStake: 3, bankAfter: 2 });
-  it('rides base + profit, banks after 2 wins in a row', () => {
-    // 3 wins (+2.86) → 5.86; wins again → banked → back to 3
-    expect(play(c, [true, true], 0.953)).toEqual([3, 5.86, 3]);
+describe('Ride & Lock (profit-only)', () => {
+  const c = cfg({ id: 'ride_lock', initialStake: 2, bankAfter: 2 });
+  it('rides only the profit, compounding the pot, then banks after 2 rides', () => {
+    // base 2 wins +1.91 → ride 1.91 wins +1.82 → ride 3.73 wins → banked → base 2
+    expect(play(c, [true, true, true], 0.953)).toEqual([2, 1.91, 3.73, 2]);
   });
-  it('a loss drops straight back to the base', () => {
-    expect(play(c, [true, false, true], 0.953)).toEqual([3, 5.86, 3, 5.86]);
+  it('a lost ride gives back only the profit — never the base', () => {
+    const stakes = play(c, [true, true, false], 0.953); // +1.91, +1.82, -3.73
+    expect(stakes).toEqual([2, 1.91, 3.73, 2]);
+    const pl = 2 * 0.953 + 1.91 * 0.953 - 3.73;
+    expect(Math.abs(pl)).toBeLessThan(0.02); // the streak nets ~0: the base trade's win is all that was risked
   });
-  it('bank after 3 compounds the pot once more', () => {
-    // 3 → 5.86 → 5.86 wins +5.58 → pot 8.44 → 11.44 → banked
-    expect(play(cfg({ id: 'ride_lock', initialStake: 3, bankAfter: 3 }), [true, true, true], 0.953)).toEqual([3, 5.86, 11.44, 3]);
+  it('a base loss stays at the base; max rides 0 never rides', () => {
+    expect(play(c, [false, false], 0.953)).toEqual([2, 2, 2]);
+    expect(play(cfg({ id: 'ride_lock', initialStake: 2, bankAfter: 0 }), [true, true], 0.953)).toEqual([2, 2, 2]);
+  });
+  it('banks profit too small to ride (under 0.35)', () => {
+    expect(play(cfg({ id: 'ride_lock', initialStake: 0.35, bankAfter: 2 }), [true], 0.953)).toEqual([0.35, 0.35]);
   });
 });
 

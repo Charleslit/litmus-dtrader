@@ -70,30 +70,35 @@ function RideLockPreview() {
   const base = useApp((s) => s.params.stake);
   const currency = useApp((s) => s.currency);
   const c = { ...cfg.strategy, initialStake: base };
-  const rows: { n: number; stake: number; pot: number; profit: number }[] = [];
+  const rows: { n: string; stake: number; profit: number }[] = [];
   let s = initialState(c);
   let banked = 0;
-  for (let i = 1; i <= (c.bankAfter ?? 2); i++) {
+  const steps = (c.bankAfter ?? 2) + 1;
+  for (let i = 0; i < steps; i++) {
     const profit = Math.round(s.stake * 0.953 * 100) / 100;
-    rows.push({ n: i, stake: s.stake, pot: s.pot ?? 0, profit });
+    const ride = (s.pot ?? 0) > 0;
+    rows.push({ n: ride ? `Ride ${s.rideWins! + 1}` : 'Base', stake: s.stake, profit });
     banked += profit;
     s = nextState(c, s, true, profit);
+    if (!(s.pot ?? 0)) break;
   }
+  const lastRide = rows[rows.length - 1];
   return (
     <div className="info-card">
       <div className="pv-grid">
-        <span>Win #</span><span>Stake</span><span>Profit</span>
+        <span>Trade</span><span>Stake</span><span>If it wins</span>
         {rows.map((r) => (
           <span key={r.n} style={{ display: 'contents' }}>
             <span className="num">{r.n}</span>
-            <span className="num">{r.stake.toFixed(2)}{r.pot > 0 ? ` (${base.toFixed(2)}+${r.pot.toFixed(2)})` : ''}</span>
+            <span className="num">{r.stake.toFixed(2)}</span>
             <span className="num up-t">+{r.profit.toFixed(2)}</span>
           </span>
         ))}
       </div>
       <div className="hint">
-        After {rows.length} wins in a row <b className="up-t">+{banked.toFixed(2)} {currency}</b> is banked and the stake returns to {base.toFixed(2)}.
-        A loss on a ride costs the base plus the pot — never more than you won on that streak plus one base stake.
+        {rows.length > 1
+          ? <>Win every step and <b className="up-t">+{banked.toFixed(2)} {currency}</b> is banked, then back to {base.toFixed(2)}. Rides stake only profit: lose one and you give back that profit (at most {lastRide.stake.toFixed(2)}) — your base is never in a ride.</>
+          : <>Profit from a {base.toFixed(2)} win is below the 0.35 minimum, so it is banked instead of ridden — raise the base to ride.</>}
       </div>
     </div>
   );
@@ -358,11 +363,11 @@ export default function AutomatePanel() {
           {strat.knob === 'unit' && <NumField label="Unit" suffix={currency} value={cfg.strategy.unit} onChange={(n) => setStrat({ unit: n || 1 })} />}
           {strat.knob === 'rides' && (
             <>
-              <div className="kv"><span>Bank after wins in a row</span></div>
+              <div className="kv"><span>Max rides (profit-only)</span></div>
               <div className="chips">
-                {[1, 2, 3, 4].map((n) => (
+                {[0, 1, 2, 3].map((n) => (
                   <button key={n} className={`chip ${(cfg.strategy.bankAfter ?? 2) === n ? 'on' : ''}`} onClick={() => setStrat({ bankAfter: n })}>
-                    {n}{n === 2 ? ' · recommended' : ''}
+                    {n === 0 ? 'No ride' : n}{n === 2 ? ' · recommended' : ''}
                   </button>
                 ))}
               </div>
