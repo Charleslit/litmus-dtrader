@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { useApp } from '../store';
 import { useTradeType } from '../hooks';
 import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL } from '../automate';
-import { PLATFORM_STRATEGIES, CONFIDENT_P } from '../lib/platformSignals';
+import { PLATFORM_STRATEGIES, CONFIDENT_P, stakeForBalance } from '../lib/platformSignals';
+import { ladderDecision, RIDE } from '../lib/ladder';
 import { STRATEGIES, initialState, nextState, tickOutcome, type EntryMode, type SideMode } from '../lib/strategies';
 import { isDemoAccount } from '../controller';
 import { ContractFields, StakeField } from './TradePanel';
@@ -117,6 +118,37 @@ function SignalBoard() {
         );
       })}
       <div className="hint">Same rules as the Signal Engine (fires at P ≥ {(CONFIDENT_P * 100).toFixed(1)}%). Trades run on the market selected above, one at a time.</div>
+    </div>
+  );
+}
+
+const BALANCE_SIZED = ['balance_tiers', 'house_ladder', 'rider'];
+
+/** What the balance ladder / HOUSE / RIDER would stake now and after a win. */
+function LadderPreview() {
+  const id = useBot((b) => b.cfg.strategy.id);
+  const balance = useApp((s) => s.balance);
+  const currency = useApp((s) => s.currency);
+  const profile = id === 'rider' ? 'RIDER' : 'HOUSE';
+  const bal = balance ?? 0;
+  const now = stakeForBalance(balance);
+  const afterWin = ladderDecision(profile, bal + now * 0.95, { stake: now, profit: +(now * 0.95).toFixed(2), won: true, at: Date.now(), contractType: 'DIGITEVEN' });
+  const tiers: [string, number][] = [['< 1', 0.35], ['1–10', 0.8], ['10–50', 1], ['50–100', 3], ['100', 5], ['> 100', 0]];
+  return (
+    <div className="info-card">
+      <div className="kv"><span>Your balance</span><b className="num">{balance == null ? '—' : `${bal.toFixed(2)} ${currency}`}</b></div>
+      <div className="kv"><span>Next stake</span><b className="num">{now.toFixed(2)}</b></div>
+      {id !== 'balance_tiers' && (
+        <div className="kv"><span>After a win (+{(now * 0.95).toFixed(2)})</span><b className="num">{afterWin.riding ? `ride ${afterWin.stake.toFixed(2)}` : `ladder ${afterWin.stake.toFixed(2)}`}</b></div>
+      )}
+      <div className="pv-grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
+        {tiers.map(([l]) => <span key={l}>{l}</span>)}
+        {tiers.map(([l, v]) => <span key={l + 'v'} className="num">{v ? v.toFixed(2) : '10%'}</span>)}
+      </div>
+      <div className="hint">
+        Stake comes from your balance — the Initial stake above is not used.
+        {id !== 'balance_tiers' && ` Rides keep at least $${RIDE.enter} in the account and never exceed ${RIDE.cashCap * 100}% of cash.`}
+      </div>
     </div>
   );
 }
@@ -264,8 +296,8 @@ export default function AutomatePanel() {
           )}
           {strat.knob === 'unit' && <NumField label="Unit" suffix={currency} value={cfg.strategy.unit} onChange={(n) => setStrat({ unit: n || 1 })} />}
           {strat.knob === 'wins' && <NumField label="Reset after wins in a row" value={cfg.strategy.parolWins} onChange={(n) => setStrat({ parolWins: Math.max(1, Math.round(n)) })} />}
-          {strat.id !== 'fixed' && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
-          {strat.id !== 'fixed' && <RiskPreview />}
+          {strat.id !== 'fixed' && !BALANCE_SIZED.includes(strat.id) && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
+          {BALANCE_SIZED.includes(strat.id) ? <LadderPreview /> : strat.id !== 'fixed' && <RiskPreview />}
 
           {cfg.source === 'manual' && <h5>Entry signal</h5>}
           {cfg.source === 'platform' ? null : signalable ? (

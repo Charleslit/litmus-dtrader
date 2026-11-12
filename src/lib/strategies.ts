@@ -2,7 +2,7 @@
  * Automate: stake strategies, entry signals and stop rules. Pure logic, unit-tested.
  */
 
-export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci' | 'balance_tiers';
+export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci' | 'balance_tiers' | 'house_ladder' | 'rider';
 
 export interface StrategyDef {
   id: StrategyId;
@@ -18,6 +18,8 @@ export const STRATEGIES: StrategyDef[] = [
   { id: 'dalembert', label: "D'Alembert", knob: 'unit', blurb: 'Add one unit after a loss, remove one after a win. Gentler than Martingale.' },
   { id: 'paroli', label: 'Paroli (reverse Martingale)', knob: 'wins', blurb: 'Double after a win, reset after a loss or after a set number of wins in a row. Rides winning streaks.' },
   { id: 'oscar', label: "Oscar's Grind", knob: 'unit', blurb: 'Raise by one unit after a win, keep the stake after a loss; each cycle aims for one unit of profit.' },
+  { id: 'house_ladder', label: 'HOUSE ladder', knob: 'none', blurb: 'Our dispatcher profile: balance ladder stakes; after a single win with $10+ it rides (stake + profit, then profit only), always leaving $10 and never over 25% of cash. A loss drops back to the ladder.' },
+  { id: 'rider', label: 'RIDER', knob: 'none', blurb: 'Like HOUSE, but rides every fresh win even on a small balance and with no 2-hour limit. Still leaves $10 and caps at 25% of cash.' },
   { id: 'balance_tiers', label: 'Platform tiers', knob: 'none', blurb: 'The Signal Engine\'s stake: sized from your balance before every trade (0.35 → 0.80 → 1 → 3 → 5, then 10% up to 500). No progression.' },
   { id: 'fibonacci', label: 'Fibonacci', knob: 'none', blurb: 'Move one step up the Fibonacci ladder after a loss, two steps back after a win.' },
 ];
@@ -65,6 +67,8 @@ export function nextState(cfg: StrategyConfig, s: StrategyState, won: boolean, p
   switch (cfg.id) {
     case 'fixed':
     case 'balance_tiers': // sized from balance by the runner
+    case 'house_ladder':
+    case 'rider':
       n.stake = base;
       break;
     case 'martingale':

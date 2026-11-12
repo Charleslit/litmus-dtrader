@@ -14,6 +14,7 @@ import {
 } from './lib/strategies';
 import { predict, stakeForBalance, PLATFORM_STRATEGIES, type Candidate, type PlatformStrategyId } from './lib/platformSignals';
 import { isDemoAccount } from './lib/config';
+import { ladderDecision, contractFamilyKey, rideContractDefaults, type LastFill } from './lib/ladder';
 
 export const CONTRACT_LABEL: Record<string, string> = {
   DIGITEVEN: 'Even', DIGITODD: 'Odd', CALL: 'Rise', PUT: 'Fall', ASIANU: 'Asian Up', ASIAND: 'Asian Down',
@@ -295,9 +296,13 @@ export async function startBot() {
 
   let finalMsg = 'Stopped';
   let lastWon: boolean | null = null;
+  let lastFill: LastFill | null = null;
+  const ladder = cfg.strategy.id === 'house_ladder' ? 'HOUSE' : cfg.strategy.id === 'rider' ? 'RIDER' : null;
   try {
     while (!signal.aborted) {
       if (cfg.strategy.id === 'balance_tiers') strat = { ...strat, stake: stakeForBalance(useApp.getState().balance) };
+      const ld = ladder ? ladderDecision(ladder, useApp.getState().balance, lastFill) : null;
+      if (ld) strat = { ...strat, stake: ld.stake };
       const reason = stopReason(cfg.rules, stats, Date.now(), strat.stake);
       if (reason) { finalMsg = reason; break; }
 
@@ -311,6 +316,16 @@ export async function startBot() {
         if (!sig) break;
         req = candidateRequest(sig.c, strat.stake);
         contractType = sig.c.contractType;
+        // Ride pin: stay on the last winning contract family, like the dispatcher.
+        if (ld?.riding && ld.pinContract && contractFamilyKey(ld.pinContract) !== contractFamilyKey(contractType)) {
+          const d = rideContractDefaults(ld.pinContract);
+          contractType = ld.pinContract;
+          req = { ...req, contract_type: contractType, duration: d.duration };
+          if (d.barrier) req.barrier = d.barrier;
+          else delete req.barrier;
+          sig.proposal = null;
+          sig.c = { ...sig.c, duration: d.duration };
+        }
         side = CONTRACT_LABEL[contractType] || contractType;
         note = `${PLATFORM_STRATEGIES.find((x) => x.id === sig.c.strategy)!.label}: ${sig.c.reason} · EV ${(sig.ev * 100).toFixed(1)}%`;
         durTicks = sig.c.duration;
@@ -342,6 +357,7 @@ export async function startBot() {
         finalMsg = `Purchase failed: ${e?.message || e}`;
         break;
       }
+      if (ld) note = `${ladder} ${ld.note}${note ? ` · ${note}` : ''}`;
       const row: LogRow = { n: stats.trades + 1, time: Date.now(), side, contractType, stake: Number(buy.buy_price), profit: null, won: null, contractId: buy.contract_id, note };
       useBot.setState((b) => ({ log: [row, ...b.log].slice(0, 300), phase: 'In trade…' }));
       watchContract(s.api, buy.contract_id);
@@ -355,6 +371,7 @@ export async function startBot() {
       const profit = Number(c.profit ?? 0);
       const won = profit > 0;
       lastWon = won;
+      lastFill = { stake: Number(buy.buy_price), profit, won, at: Date.now(), contractType };
       stats.trades++;
       stats.profit = Math.round((stats.profit + profit) * 100) / 100;
       if (won) { stats.wins++; stats.lossStreak = 0; } else { stats.losses++; stats.lossStreak++; }
