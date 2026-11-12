@@ -23,6 +23,10 @@ export interface LaunchConfig {
   tradeType: string;
   theme: ThemeName | null;
   embedded: boolean;
+  /** on (default) | off (hide Automate) | demo (Automate only on demo accounts). */
+  automate: 'on' | 'off' | 'demo';
+  /** Contract types the app owner switched off (platform strategy settings). */
+  disabledContracts: string[];
 }
 
 const SECRET_KEYS = ['token', 'access_token', 'ws_url', 'otp_url', 'otp'];
@@ -55,7 +59,19 @@ export function parseLaunchConfig(href: string, isEmbedded = false): LaunchConfi
     tradeType: pick(both, 'trade_type') || DEFAULT_TRADE_TYPE,
     theme: theme === 'dark' || theme === 'light' ? theme : null,
     embedded: isEmbedded,
+    automate: parseAutomate(pick(both, 'automate')),
+    disabledContracts: splitList(pick(both, 'strategies_off', 'disabled_strategies')),
   };
+}
+
+export function parseAutomate(v: unknown): 'on' | 'off' | 'demo' {
+  const s = String(v ?? '').toLowerCase();
+  return s === 'off' || s === 'false' || s === '0' ? 'off' : s === 'demo' ? 'demo' : 'on';
+}
+
+export function splitList(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x).trim().toUpperCase()).filter(Boolean);
+  return String(v ?? '').split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
 }
 
 /** Returns the same URL without secret params (for history.replaceState). */
@@ -94,6 +110,8 @@ export interface BridgeAuth {
   wsUrl: string | null;
   appId: string | null;
   accounts: { account_id: string; currency: string; account_type: string }[];
+  automate?: 'on' | 'off' | 'demo';
+  disabledContracts?: string[];
 }
 
 export function parseBridgeMessage(data: unknown): BridgeAuth | null {
@@ -109,5 +127,7 @@ export function parseBridgeMessage(data: unknown): BridgeAuth | null {
     accountId: typeof d.activeAccountId === 'string' ? d.activeAccountId : null,
     appId: d.clientId != null ? String(d.clientId) : null,
     accounts: Array.isArray(d.accounts) ? d.accounts : [],
+    automate: d.automate != null ? parseAutomate(d.automate) : undefined,
+    disabledContracts: d.disabledStrategies != null ? splitList(d.disabledStrategies) : undefined,
   };
 }

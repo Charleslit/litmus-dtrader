@@ -2,7 +2,7 @@
  * Automate: stake strategies, entry signals and stop rules. Pure logic, unit-tested.
  */
 
-export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci';
+export type StrategyId = 'fixed' | 'martingale' | 'dalembert' | 'paroli' | 'oscar' | 'fibonacci' | 'balance_tiers';
 
 export interface StrategyDef {
   id: StrategyId;
@@ -18,6 +18,7 @@ export const STRATEGIES: StrategyDef[] = [
   { id: 'dalembert', label: "D'Alembert", knob: 'unit', blurb: 'Add one unit after a loss, remove one after a win. Gentler than Martingale.' },
   { id: 'paroli', label: 'Paroli (reverse Martingale)', knob: 'wins', blurb: 'Double after a win, reset after a loss or after a set number of wins in a row. Rides winning streaks.' },
   { id: 'oscar', label: "Oscar's Grind", knob: 'unit', blurb: 'Raise by one unit after a win, keep the stake after a loss; each cycle aims for one unit of profit.' },
+  { id: 'balance_tiers', label: 'Platform tiers', knob: 'none', blurb: 'The Signal Engine\'s stake: sized from your balance before every trade (0.35 → 0.80 → 1 → 3 → 5, then 10% up to 500). No progression.' },
   { id: 'fibonacci', label: 'Fibonacci', knob: 'none', blurb: 'Move one step up the Fibonacci ladder after a loss, two steps back after a win.' },
 ];
 
@@ -63,6 +64,7 @@ export function nextState(cfg: StrategyConfig, s: StrategyState, won: boolean, p
   let n: StrategyState = { ...s };
   switch (cfg.id) {
     case 'fixed':
+    case 'balance_tiers': // sized from balance by the runner
       n.stake = base;
       break;
     case 'martingale':
@@ -128,8 +130,14 @@ export function nextSide(mode: SideMode, sides: string[], current: string, lastW
  * Would a one-tick contract of this type have won on this tick?
  * Defined for digit contracts and 1-tick Rise/Fall; null when not computable.
  */
-export function tickOutcome(contractType: string, digit: number, prevQuote: number | null, quote: number, barrier: number): boolean | null {
+export function tickOutcome(
+  contractType: string, digit: number, prevQuote: number | null, quote: number, barrier: number,
+  /** Average of the last N ticks (Asians); null when not enough history. */
+  avg: number | null = null,
+): boolean | null {
   switch (contractType) {
+    case 'ASIANU': return avg == null ? null : quote > avg;
+    case 'ASIAND': return avg == null ? null : quote < avg;
     case 'DIGITEVEN': return digit % 2 === 0;
     case 'DIGITODD': return digit % 2 === 1;
     case 'DIGITOVER': return digit > barrier;

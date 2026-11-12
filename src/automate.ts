@@ -12,8 +12,18 @@ import {
   initialState, nextState, nextSide, tickOutcome, entryReady, stopReason,
   type StrategyConfig, type SideMode, type EntryMode, type StopRules, type RunStats,
 } from './lib/strategies';
+import { predict, stakeForBalance, PLATFORM_STRATEGIES, type Candidate, type PlatformStrategyId } from './lib/platformSignals';
+import { isDemoAccount } from './lib/config';
+
+export const CONTRACT_LABEL: Record<string, string> = {
+  DIGITEVEN: 'Even', DIGITODD: 'Odd', CALL: 'Rise', PUT: 'Fall', ASIANU: 'Asian Up', ASIAND: 'Asian Down',
+  DIGITOVER: 'Over', DIGITUNDER: 'Under', ONETOUCH: 'Touch', NOTOUCH: 'No Touch', DIGITMATCH: 'Matches', DIGITDIFF: 'Differs',
+};
 
 export interface BotConfig {
+  /** manual = the Trade tab's contract; platform = the Signal Engine's strategies decide each trade. */
+  source: 'manual' | 'platform';
+  platform: PlatformStrategyId | 'auto';
   strategy: StrategyConfig;
   side: string;
   sideMode: SideMode;
@@ -54,6 +64,8 @@ interface BotState {
 }
 
 const DEFAULT_CFG: BotConfig = {
+  source: 'manual',
+  platform: 'auto',
   strategy: { id: 'martingale', initialStake: 1, multiplier: 2, unit: 1, parolWins: 3, maxStake: 0 },
   side: '',
   sideMode: 'fixed',
@@ -103,9 +115,86 @@ export function setBotCfg(patch: Partial<BotConfig>) {
 
 /** Why automation can't run with the current trade setup, if anything. */
 export function automateBlocker(tt: TradeTypeDef): string | null {
-  const p = useApp.getState().params;
+  const st = useApp.getState();
+  const p = st.params;
+  if (st.automate === 'off') return 'Automate is turned off for this app.';
+  if (st.automate === 'demo' && st.mode === 'authed' && !isDemoAccount(st.accountId) && st.accounts.find((a) => a.account_id === st.accountId)?.account_type !== 'demo') {
+    return 'This app allows Automate on demo accounts only.';
+  }
+  const bot = useBot.getState().cfg;
+  if (bot.source === 'platform') {
+    const allowed = allowedPlatformIds(bot.platform);
+    return allowed.length ? null : 'The app owner has switched off the selected platform strategies.';
+  }
   if (tt.id === 'accumulator' && !(p.tpOn && p.tp > 0)) return 'Accumulators need a take profit so each trade closes on its own.';
   if (tt.id === 'multiplier' && !((p.tpOn && p.tp > 0) && (p.slOn && p.sl > 0))) return 'Multipliers need both take profit and stop loss so each trade closes on its own.';
+  return null;
+}
+
+// ------------------------------------------------------------- platform signals
+
+/** Platform strategies allowed by the app owner's switches (any of a strategy's contracts on). */
+export function allowedPlatformIds(choice: PlatformStrategyId | 'auto'): PlatformStrategyId[] {
+  const off = new Set(useApp.getState().disabledContracts);
+  const ids = choice === 'auto' ? PLATFORM_STRATEGIES.map((s) => s.id) : [choice];
+  return ids.filter((id) => PLATFORM_STRATEGIES.find((s) => s.id === id)!.contracts.some((c) => !off.has(c)));
+}
+
+export function currentCandidates(choice: PlatformStrategyId | 'auto'): Candidate[] {
+  const s = useApp.getState();
+  const dec = pipDecimals(s.pip);
+  const quotes = s.ticks.map((t) => t.quote);
+  const digits = s.ticks.map((t) => lastDigit(t.quote, dec));
+  const off = new Set(s.disabledContracts);
+  return allowedPlatformIds(choice)
+    .map((id) => predict(id, quotes, digits, dec))
+    .filter((c): c is Candidate => !!c && !off.has(c.contractType));
+}
+
+function candidateRequest(c: Candidate, stake: number): Record<string, any> {
+  const s = useApp.getState();
+  const req: Record<string, any> = {
+    proposal: 1, amount: stake, basis: 'stake', contract_type: c.contractType, currency: s.currency || 'USD',
+    underlying_symbol: s.symbol, duration: c.duration, duration_unit: 't',
+  };
+  if (c.barrier) req.barrier = c.barrier;
+  return req;
+}
+
+/** Waits for a confident platform signal; in Auto, prices each and takes the best expected value. */
+async function waitForPlatformSignal(choice: PlatformStrategyId | 'auto', stake: number, signal: AbortSignal): Promise<{ c: Candidate; proposal: any; ev: number } | null> {
+  let lastTime = 0;
+  while (!signal.aborted) {
+    const t = useApp.getState().ticks.at(-1)?.time ?? 0;
+    if (t !== lastTime) {
+      lastTime = t;
+      const all = currentCandidates(choice);
+      const ready = all.filter((c) => c.confident);
+      const best = all.slice().sort((a, b) => b.pWin - a.pWin)[0];
+      useBot.setState({ phase: ready.length ? `Signal: ${ready.map((c) => CONTRACT_LABEL[c.contractType] || c.contractType).join(', ')} — pricing…` : `Scanning… ${best ? `${CONTRACT_LABEL[best.contractType] || best.contractType}: ${best.reason}` : 'warming up'}` });
+      if (ready.length) {
+        const api = useApp.getState().api;
+        if (!api) return null;
+        const priced = await Promise.all(ready.map(async (c) => {
+          try {
+            const pr: any = (await api.send(candidateRequest(c, stake))).proposal;
+            const ask = Number(pr.ask_price);
+            const payout = Number(pr.payout);
+            const implied = payout > 0 ? ask / payout : 1;
+            // Touch: the engine only trades when Deriv prices it near 50% (30–70%).
+            if (c.strategy === 'touch' && (implied < 0.3 || implied > 0.7)) return null;
+            const p = c.strategy === 'touch' ? implied : c.pWin;
+            return { c, proposal: pr, ev: payout > 0 ? (p * payout) / ask - 1 : -1 };
+          } catch {
+            return null;
+          }
+        }));
+        const ok = priced.filter((x): x is { c: Candidate; proposal: any; ev: number } => !!x).sort((a, b) => b.ev - a.ev);
+        if (ok.length && !signal.aborted) return ok[0];
+      }
+    }
+    await sleep(150, signal);
+  }
   return null;
 }
 
@@ -142,8 +231,16 @@ function waitForEntry(cfg: BotConfig, contractType: string, signal: AbortSignal)
     const evaluate = () => {
       const s = useApp.getState();
       const dec = pipDecimals(s.pip);
-      const ticks = s.ticks.slice(-(cfg.entryN + 2));
-      const outcomes = ticks.map((t, i) => tickOutcome(contractType, lastDigit(t.quote, dec), i ? ticks[i - 1].quote : null, t.quote, s.params.digit));
+      // Asians are scored as "last tick vs the average of the contract's N ticks".
+      const win = Math.max(2, s.params.durationUnit === 't' ? s.params.duration : 5);
+      const all = s.ticks;
+      const start = Math.max(0, all.length - (cfg.entryN + 1));
+      const outcomes = all.slice(start).map((t, k) => {
+        const i = start + k;
+        const w = all.slice(Math.max(0, i - win + 1), i + 1);
+        const avg = w.length === win ? w.reduce((a, x) => a + x.quote, 0) / win : null;
+        return tickOutcome(contractType, lastDigit(t.quote, dec), i ? all[i - 1].quote : null, t.quote, s.params.digit, avg);
+      });
       return entryReady(cfg.entryMode, outcomes, cfg.entryN);
     };
     // Only fire on a fresh tick, so the trade starts right after the signal tick.
@@ -185,31 +282,49 @@ export async function startBot() {
   let side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
   const stats = emptyStats();
   useBot.setState({ status: 'running', phase: 'Starting…', stats: { ...stats }, stake: strat.stake, side, equity: [0], log: [], stopMsg: null, runKey });
-  postToHost({ type: 'BOT_STARTED', strategy: cfg.strategy.id, symbol: app.symbol, trade_type: tt.id });
+  const platform = cfg.source === 'platform';
+  postToHost({ type: 'BOT_STARTED', strategy: cfg.strategy.id, source: cfg.source, platform: platform ? cfg.platform : undefined, symbol: app.symbol, trade_type: tt.id });
 
   // Hard stops: connection loss, account switch, logout.
   const unwatch = useApp.subscribe((s, prev) => {
     if (useBot.getState().status !== 'running') return;
     if (s.status !== 'open' && prev.status === 'open') stopBot('Connection lost — stopped for safety');
     else if (s.accountId !== app.accountId || s.mode !== 'authed') stopBot('Account changed — stopped');
-    else if (s.symbol !== app.symbol || s.tradeTypeId !== app.tradeTypeId) stopBot('Market or trade type changed — stopped');
+    else if (s.symbol !== app.symbol || (!platform && s.tradeTypeId !== app.tradeTypeId)) stopBot('Market or trade type changed — stopped');
   });
 
   let finalMsg = 'Stopped';
   let lastWon: boolean | null = null;
   try {
     while (!signal.aborted) {
+      if (cfg.strategy.id === 'balance_tiers') strat = { ...strat, stake: stakeForBalance(useApp.getState().balance) };
       const reason = stopReason(cfg.rules, stats, Date.now(), strat.stake);
       if (reason) { finalMsg = reason; break; }
 
-      side = nextSide(cfg.sideMode, tt.sides.map((x) => x.key), side, lastWon);
-      useBot.setState({ side, stake: strat.stake });
+      let req: Record<string, any>;
+      let contractType: string;
+      let note: string | undefined;
+      let durTicks: number | null = null;
+      let priced: any = null;
+      if (platform) {
+        const sig = await waitForPlatformSignal(cfg.platform, strat.stake, signal);
+        if (!sig) break;
+        req = candidateRequest(sig.c, strat.stake);
+        contractType = sig.c.contractType;
+        side = CONTRACT_LABEL[contractType] || contractType;
+        note = `${PLATFORM_STRATEGIES.find((x) => x.id === sig.c.strategy)!.label}: ${sig.c.reason} · EV ${(sig.ev * 100).toFixed(1)}%`;
+        durTicks = sig.c.duration;
+        priced = sig.proposal;
+        useBot.setState({ side, stake: strat.stake });
+      } else {
+        side = nextSide(cfg.sideMode, tt.sides.map((x) => x.key), side, lastWon);
+        useBot.setState({ side, stake: strat.stake });
+        req = buildProposal(tt, side);
+        req.amount = strat.stake;
+        contractType = req.contract_type as string;
+      }
 
-      const req = buildProposal(tt, side);
-      req.amount = strat.stake;
-      const contractType = req.contract_type as string;
-
-      if (cfg.entryMode !== 'immediate') {
+      if (!platform && cfg.entryMode !== 'immediate') {
         useBot.setState({ phase: `Waiting for ${cfg.entryN} ${cfg.entryMode === 'after_misses' ? 'misses' : 'hits'} in a row…` });
         const ok = await waitForEntry(cfg, contractType, signal);
         if (!ok) break;
@@ -220,19 +335,20 @@ export async function startBot() {
       useBot.setState({ phase: `Buying ${strat.stake.toFixed(2)}…` });
       let buy: any;
       try {
-        const pr: any = await s.api.send(req);
+        // A platform signal was priced a moment ago; reuse that proposal while it is fresh.
+        const pr: any = priced ? { proposal: priced } : await s.api.send(req);
         buy = (await s.api.send({ buy: pr.proposal.id, price: Math.max(Number(pr.proposal.ask_price), strat.stake) })).buy;
       } catch (e: any) {
         finalMsg = `Purchase failed: ${e?.message || e}`;
         break;
       }
-      const row: LogRow = { n: stats.trades + 1, time: Date.now(), side, contractType, stake: Number(buy.buy_price), profit: null, won: null, contractId: buy.contract_id };
+      const row: LogRow = { n: stats.trades + 1, time: Date.now(), side, contractType, stake: Number(buy.buy_price), profit: null, won: null, contractId: buy.contract_id, note };
       useBot.setState((b) => ({ log: [row, ...b.log].slice(0, 300), phase: 'In trade…' }));
       watchContract(s.api, buy.contract_id);
       postToHost({ type: 'TRADE_PLACED', contract_id: buy.contract_id, transaction_id: buy.transaction_id, buy_price: Number(buy.buy_price), currency: s.currency, contract_type: contractType, underlying: s.symbol, symbol: s.symbol, date_start: buy.start_time, status: 'open', source: 'automate' });
 
       const p = s.params;
-      const expectMs = tt.duration ? (p.durationUnit === 't' ? p.duration * 2500 : p.duration * UNIT_SECONDS[p.durationUnit] * 1000) : 30 * 60_000;
+      const expectMs = durTicks != null ? durTicks * 2500 : tt.duration ? (p.durationUnit === 't' ? p.duration * 2500 : p.duration * UNIT_SECONDS[p.durationUnit] * 1000) : 30 * 60_000;
       const c = await waitForSettle(buy.contract_id, expectMs + 90_000, signal);
       if (!c) { finalMsg = 'A trade did not settle in time — check Positions'; break; }
 

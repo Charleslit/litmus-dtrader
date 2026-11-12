@@ -443,3 +443,16 @@ input { font: inherit; color: inherit; }
   .digit-tape span:nth-child(-n+4) { display: none; }
   .strat-list { grid-template-columns: 1fr; }
 }
+
+/* platform signal board */
+.board { display: flex; flex-direction: column; gap: 6px; }
+.board-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid transparent; text-align: left; width: 100%; }
+.board-row.on { border-color: var(--text); background: var(--surface); }
+.board-row:disabled { opacity: .45; }
+.board-row .nm { display: flex; flex-direction: column; font-size: 13px; font-weight: 600; min-width: 0; }
+.board-row .nm small { font-weight: 400; font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.board-row.auto .nm small { white-space: normal; max-width: none; }
+.board-row .sig { display: flex; flex-direction: column; align-items: flex-end; flex: none; color: var(--text-3); }
+.board-row .sig b { font-size: 12.5px; color: var(--text-2); }
+.board-row .sig small { font-size: 11px; }
+.board-row .sig.go b, .board-row .sig.go small { color: var(--up); }

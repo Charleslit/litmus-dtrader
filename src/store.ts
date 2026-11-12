@@ -83,6 +83,8 @@ export interface AppState {
   api: DerivWs | null;
   appId: string | null;
   embedded: boolean;
+  automate: 'on' | 'off' | 'demo';
+  disabledContracts: string[];
 
   accounts: OptionsAccount[];
   accountId: string | null;
@@ -143,6 +145,8 @@ export const useApp = create<AppState>(() => ({
   api: null,
   appId: null,
   embedded: false,
+  automate: 'on',
+  disabledContracts: [],
 
   accounts: [],
   accountId: null,

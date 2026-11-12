@@ -56,6 +56,14 @@ export const TRADE_TYPES: TradeTypeDef[] = [
     blurb: 'Predict whether the price will touch the barrier at any time before expiry.',
   },
   {
+    id: 'asians', label: 'Asians', group: 'Directional', duration: true, barrier: 'none',
+    sides: [
+      { key: 'up', label: 'Asian Up', contractType: 'ASIANU', tone: 'up' },
+      { key: 'down', label: 'Asian Down', contractType: 'ASIAND', tone: 'down' },
+    ],
+    blurb: 'Predict whether the last tick will finish above or below the average of all ticks in the contract (5–10 ticks).',
+  },
+  {
     id: 'accumulator', label: 'Accumulators', group: 'Growth based', hot: true, duration: false, barrier: 'none',
     growthRate: true, takeProfit: true, sellable: true,
     sides: [{ key: 'buy', label: 'Buy', contractType: 'ACCU', tone: 'up' }],
@@ -117,7 +125,7 @@ export const TRADE_TYPE_BY_ID = Object.fromEntries(TRADE_TYPES.map((t) => [t.id,
 const ALIASES: Record<string, string> = {
   accumulators: 'accumulator', multipliers: 'multiplier', rise_fall_equal: 'rise_fall', high_low: 'higher_lower',
   touch_no_touch: 'touch', match_diff: 'matches_differs', over_under: 'over_under', even_odd: 'even_odd',
-  turbos_long: 'turbos', vanilla: 'vanillas', vanillalongcall: 'vanillas',
+  turbos_long: 'turbos', asian: 'asians', asian_up: 'asians', asianu: 'asians', vanilla: 'vanillas', vanillalongcall: 'vanillas',
 };
 export function resolveTradeTypeId(id: string | null | undefined): string {
   const k = String(id || '').toLowerCase();

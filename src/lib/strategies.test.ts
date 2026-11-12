@@ -55,6 +55,9 @@ describe('entry signal', () => {
     expect(tickOutcome('CALL', 0, 10, 11, 0)).toBe(true);
     expect(tickOutcome('CALL', 0, null, 11, 0)).toBeNull();
     expect(tickOutcome('ACCU', 0, 1, 2, 0)).toBeNull();
+    expect(tickOutcome('ASIANU', 0, null, 11, 0, 10)).toBe(true);
+    expect(tickOutcome('ASIAND', 0, null, 11, 0, 10)).toBe(false);
+    expect(tickOutcome('ASIANU', 0, null, 11, 0, null)).toBeNull();
   });
   it('waits for N misses / hits in a row', () => {
     const o = [true, false, false, false];

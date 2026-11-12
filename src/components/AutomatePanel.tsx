@@ -1,10 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useApp } from '../store';
 import { useTradeType } from '../hooks';
-import { useBot, setBotCfg, startBot, stopBot, automateBlocker } from '../automate';
+import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL } from '../automate';
+import { PLATFORM_STRATEGIES, CONFIDENT_P } from '../lib/platformSignals';
 import { STRATEGIES, initialState, nextState, tickOutcome, type EntryMode, type SideMode } from '../lib/strategies';
 import { isDemoAccount } from '../controller';
-import { ContractFields } from './TradePanel';
+import { ContractFields, StakeField } from './TradePanel';
+
+function StakeOnly() {
+  return <StakeField label="Initial stake" />;
+}
 
 function NumField({ label, value, onChange, step = 1, min = 0, suffix, hint, disabled }: {
   label: string; value: number; onChange: (n: number) => void; step?: number; min?: number; suffix?: string; hint?: string; disabled?: boolean;
@@ -69,7 +74,7 @@ function RunView() {
       {b.log.length > 0 && (
         <div className="run-log">
           {b.log.slice(0, 40).map((r) => (
-            <div key={r.n} className="log-row">
+            <div key={r.n} className="log-row" title={r.note}>
               <span className="num">#{r.n}</span>
               <span>{tt.sides.find((s) => s.key === r.side)?.label || r.side}</span>
               <span className="num">{r.stake.toFixed(2)}</span>
@@ -81,6 +86,38 @@ function RunView() {
         </div>
       )}
     </section>
+  );
+}
+
+/** Live view of what each platform strategy would do on the next tick. */
+function SignalBoard() {
+  const cfg = useBot((b) => b.cfg);
+  const off = useApp((s) => s.disabledContracts);
+  useApp((s) => s.ticks.at(-1)?.time); // re-render every tick
+  const cands = currentCandidates('auto');
+  const pick = (id: typeof cfg.platform) => setBotCfg({ platform: id });
+  return (
+    <div className="board">
+      <button className={`board-row auto ${cfg.platform === 'auto' ? 'on' : ''}`} onClick={() => pick('auto')}>
+        <span className="nm">Platform Auto<small>Every strategy below; prices each signal live and takes the best expected value</small></span>
+      </button>
+      {PLATFORM_STRATEGIES.map((ps) => {
+        const disabled = ps.contracts.every((c) => off.includes(c));
+        const c = cands.find((x) => x.strategy === ps.id);
+        return (
+          <button key={ps.id} className={`board-row ${cfg.platform === ps.id ? 'on' : ''}`} disabled={disabled} title={ps.blurb} onClick={() => pick(ps.id)}>
+            <span className="nm">{ps.label}<small>{disabled ? 'Off for this app' : c ? c.reason : 'warming up…'}</small></span>
+            {!disabled && c && (
+              <span className={`sig ${c.confident ? 'go' : ''}`}>
+                <b>{CONTRACT_LABEL[c.contractType] || c.contractType}{c.barrier && !/^\+/.test(c.barrier) ? ` ${c.barrier}` : ''}</b>
+                <small className="num">{ps.id === 'touch' || ps.id === 'over4' || ps.id === 'over1_under8' ? (c.confident ? 'ready' : 'wait') : `${(c.pWin * 100).toFixed(1)}%`}</small>
+              </span>
+            )}
+          </button>
+        );
+      })}
+      <div className="hint">Same rules as the Signal Engine (fires at P ≥ {(CONFIDENT_P * 100).toFixed(1)}%). Trades run on the market selected above, one at a time.</div>
+    </div>
   );
 }
 
@@ -161,7 +198,7 @@ export default function AutomatePanel() {
   const [confirm, setConfirm] = useState(false);
   const running = status !== 'idle';
   const strat = STRATEGIES.find((s) => s.id === cfg.strategy.id)!;
-  const signalable = tt.sides.some((s) => tickOutcome(s.contractType, 0, 1, 2, 5) !== null);
+  const signalable = tt.sides.some((s) => tickOutcome(s.contractType, 0, 1, 2, 5, 1) !== null);
   const blocker = automateBlocker(tt);
   const demo = isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
   const side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
@@ -180,6 +217,18 @@ export default function AutomatePanel() {
       <div className="panel-scroll">
         <RunView />
         <fieldset className="bot-cfg" disabled={running}>
+          <h5>Signal source</h5>
+          <div className="seg">
+            <button className={cfg.source === 'manual' ? 'on' : ''} onClick={() => setBotCfg({ source: 'manual' })}>My setup</button>
+            <button className={cfg.source === 'platform' ? 'on' : ''} onClick={() => setBotCfg({ source: 'platform' })}>Platform strategies</button>
+          </div>
+          {cfg.source === 'platform' ? (
+            <>
+              <SignalBoard />
+              <StakeOnly />
+            </>
+          ) : (
+          <>
           <h5>Contract · {tt.label}</h5>
           {tt.sides.length > 1 && (
             <>
@@ -196,6 +245,8 @@ export default function AutomatePanel() {
             </>
           )}
           <ContractFields stakeLabel="Initial stake" />
+          </>
+          )}
 
           <h5>Strategy</h5>
           <div className="strat-list">
@@ -216,8 +267,8 @@ export default function AutomatePanel() {
           {strat.id !== 'fixed' && <NumField label="Max stake" suffix={currency} value={cfg.strategy.maxStake} onChange={(n) => setStrat({ maxStake: n })} hint="At the cap, the progression restarts from the initial stake" />}
           {strat.id !== 'fixed' && <RiskPreview />}
 
-          <h5>Entry signal</h5>
-          {signalable ? (
+          {cfg.source === 'manual' && <h5>Entry signal</h5>}
+          {cfg.source === 'platform' ? null : signalable ? (
             <>
               <div className="chips">
                 {([['immediate', 'Trade continuously'], ['after_misses', 'After N misses'], ['after_hits', 'After N hits']] as [EntryMode, string][]).map(([m, l]) => (
@@ -235,7 +286,7 @@ export default function AutomatePanel() {
               )}
             </>
           ) : (
-            <div className="hint">Signals are available for digit and Rise/Fall contracts. {tt.label} trades continuously.</div>
+            <div className="hint">Tick signals are available for digit, Rise/Fall and Asian contracts. {tt.label} trades continuously.</div>
           )}
 
           <h5>Risk management</h5>
@@ -269,7 +320,7 @@ export default function AutomatePanel() {
           </button>
         ) : (
           <button className="buy-btn neutral" onClick={run} disabled={!!blocker}>
-            <span className="l"><span>▶ Run</span><small>{mode === 'authed' ? strat.label : 'Log in to automate'}</small></span>
+            <span className="l"><span>▶ Run</span><small>{mode === 'authed' ? (cfg.source === 'platform' ? `${cfg.platform === 'auto' ? 'Platform Auto' : PLATFORM_STRATEGIES.find((p) => p.id === cfg.platform)?.label} · ${strat.label}` : strat.label) : 'Log in to automate'}</small></span>
             <span className="r"><small>Initial stake</small><b className="num">{params.stake.toFixed(2)} {currency}</b></span>
           </button>
         )}

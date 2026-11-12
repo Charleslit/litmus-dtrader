@@ -57,6 +57,8 @@ function listenForHostAuth() {
     const st = useApp.getState();
     if (sameToken && !freshOtp && st.mode !== 'public') return;
     if (!auth.token && !freshOtp) return;
+    if (auth.automate) useApp.setState({ automate: auth.automate });
+    if (auth.disabledContracts) useApp.setState({ disabledContracts: auth.disabledContracts });
     if (auth.accounts?.length) {
       useApp.setState({
         accounts: auth.accounts.map((a) => ({ account_id: a.account_id, currency: a.currency, account_type: a.account_type })),
@@ -296,6 +298,8 @@ export async function boot(cfg: LaunchConfig) {
     tradeTypeId: resolveTradeTypeId(cfg.tradeType),
     embedded: cfg.embedded,
     appId: cfg.appId,
+    automate: cfg.automate,
+    disabledContracts: cfg.disabledContracts,
   });
   creds.appId = cfg.appId;
   if (cfg.embedded) listenForHostAuth();

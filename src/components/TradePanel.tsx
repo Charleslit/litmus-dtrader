@@ -261,6 +261,7 @@ export default function TradePanel() {
     }
   });
   const botRunning = useBot((b) => b.status !== 'idle');
+  const automateOff = useApp((s) => s.automate === 'off');
   const { buy, nonce } = useBuy();
   useProposals(nonce);
   useParamGuards();
@@ -278,11 +279,11 @@ export default function TradePanel() {
     <aside className="panel" aria-label="Trade parameters">
       <div className="panel-tabs seg" role="tablist">
         <button role="tab" aria-selected={tab === 'manual'} className={tab === 'manual' ? 'on' : ''} onClick={() => pick('manual')}>Manual</button>
-        <button role="tab" aria-selected={tab === 'automate'} className={tab === 'automate' ? 'on' : ''} onClick={() => pick('automate')}>
+        {!automateOff && <button role="tab" aria-selected={tab === 'automate'} className={tab === 'automate' ? 'on' : ''} onClick={() => pick('automate')}>
           Automate {botRunning && <span className="live-dot" aria-label="running" />}
-        </button>
+        </button>}
       </div>
-      {tab === 'automate' ? (
+      {tab === 'automate' && !automateOff ? (
         <AutomatePanel />
       ) : (
         <>
