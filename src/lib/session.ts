@@ -50,9 +50,16 @@ export function explainTokenProblem(token: string): string | null {
   return null;
 }
 
+function requirePatApp(token: string, appId: string | null) {
+  if (classifyToken(token) === 'pat' && !appId) {
+    throw new AuthError('Personal access tokens (pat_…) also need the PAT app\'s App ID — add it in the App ID field or as app_id.', 401);
+  }
+}
+
 export async function listAccounts(token: string, appId: string | null): Promise<OptionsAccount[]> {
   const legacy = explainTokenProblem(token);
   if (legacy) throw new AuthError(legacy, 401);
+  requirePatApp(token, appId);
   const res = await fetch(`${REST_BASE}/trading/v1/options/accounts`, { headers: headers(token, appId) });
   if (!res.ok) throw new AuthError(`Accounts request failed (${res.status}): ${await readError(res)}`, res.status);
   const j = await res.json();
@@ -68,6 +75,7 @@ export async function listAccounts(token: string, appId: string | null): Promise
 export async function mintOtpUrl(token: string, accountId: string, appId: string | null): Promise<string> {
   const legacy = explainTokenProblem(token);
   if (legacy) throw new AuthError(legacy, 401);
+  requirePatApp(token, appId);
   const res = await fetch(`${REST_BASE}/trading/v1/options/accounts/${encodeURIComponent(accountId)}/otp`, {
     method: 'POST',
     headers: headers(token, appId),

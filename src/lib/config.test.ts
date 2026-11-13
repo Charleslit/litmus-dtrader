@@ -22,6 +22,7 @@ describe('launch config', () => {
 describe('token classification', () => {
   it('flags legacy a1- tokens (rejected by v2 REST)', () => {
     expect(classifyToken('a1-abcdef')).toBe('legacy');
+    expect(classifyToken('pat_0123abcd')).toBe('pat');
     expect(classifyToken('Bearer ory_at_123')).toBe('oauth');
     expect(classifyToken('aaa.bbb.ccc')).toBe('oauth');
     expect(classifyToken('')).toBe('unknown');

@@ -85,13 +85,15 @@ export function stripSecrets(href: string): string {
   return url.toString();
 }
 
-export type TokenKind = 'oauth' | 'legacy' | 'unknown';
+export type TokenKind = 'oauth' | 'pat' | 'legacy' | 'unknown';
 
 /** Deriv v2 REST answers "Invalid token format" (401) for legacy a1- API tokens. */
 export function classifyToken(token: string | null | undefined): TokenKind {
   const t = String(token || '').replace(/^bearer\s+/i, '');
   if (!t) return 'unknown';
   if (/^a1-/i.test(t)) return 'legacy';
+  // Personal Access Token: works on REST/OTP only with the PAT app's ID in Deriv-App-ID.
+  if (/^pat_/i.test(t)) return 'pat';
   if (/^ory_(at|rt)_/i.test(t) || t.split('.').length === 3) return 'oauth';
   return 'unknown';
 }

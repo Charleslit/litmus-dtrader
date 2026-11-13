@@ -23,7 +23,7 @@ function LoginDialog({ onClose }: { onClose: () => void }) {
     <div className="modal-bg" onClick={onClose}>
       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <h2>Connect a Deriv account</h2>
-        <p>Log in with Deriv using an app ID, or inject an existing session.</p>
+        <p>Log in with Deriv (OAuth app ID), or paste a personal access token with its PAT app ID, or inject a session.</p>
         <div className="field">
           <label htmlFor="li-app">App ID (OAuth client)</label>
           <input id="li-app" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="e.g. 32XYZ… or 97996" autoComplete="off" />
@@ -32,8 +32,10 @@ function LoginDialog({ onClose }: { onClose: () => void }) {
         <div className="or">or inject</div>
         <div className="field">
           <label htmlFor="li-tok">Access token</label>
-          <input id="li-tok" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ory_at_…" autoComplete="off" />
+          <input id="li-tok" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="pat_… or ory_at_…" autoComplete="off" />
           {kind === 'legacy' && <div className="hint bad">a1- API tokens are no longer accepted by Deriv's trading API.</div>}
+          {kind === 'pat' && !appId.trim() && <div className="hint bad">Personal access tokens also need your PAT app's App ID (above).</div>}
+          {kind === 'pat' && appId.trim() && <div className="hint">Personal access token — sent with App ID {appId.trim()}.</div>}
         </div>
         <div className="field">
           <label htmlFor="li-acct">Account ID (optional)</label>
@@ -45,7 +47,7 @@ function LoginDialog({ onClose }: { onClose: () => void }) {
         </div>
         <div className="row">
           <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn" disabled={(!token.trim() && !wsUrl.trim()) || kind === 'legacy'}>Connect</button>
+          <button type="submit" className="btn" disabled={(!token.trim() && !wsUrl.trim()) || kind === 'legacy' || (kind === 'pat' && !appId.trim())}>Connect</button>
         </div>
       </form>
     </div>
