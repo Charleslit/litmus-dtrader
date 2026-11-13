@@ -79,6 +79,10 @@ function listenForHostAuth() {
     const freshOtp = auth.wsUrl && !usedOtpUrls.has(auth.wsUrl);
     const st = useApp.getState();
     if (sameToken && !freshOtp && st.mode !== 'public') return;
+    // Already live on this login and account: a repeat (even with a new one-time link) changes
+    // nothing. Re-authing here dropped to 'authing', which stops Automate as an account change.
+    const sameAccount = !auth.accountId || auth.accountId === creds.accountId;
+    if (sameToken && sameAccount && st.mode === 'authed' && st.status === 'open') return;
     if (!auth.token && !freshOtp) return;
     if (auth.automate) useApp.setState({ automate: auth.automate });
     if (auth.disabledContracts) useApp.setState({ disabledContracts: auth.disabledContracts });
