@@ -27,11 +27,16 @@ export interface LaunchConfig {
   automate: 'on' | 'off' | 'demo';
   /** Contract types the app owner switched off (platform strategy settings). */
   disabledContracts: string[];
+  /** App ID sent with personal access tokens (Deriv-App-ID). */
+  patAppId: string;
 }
 
 const SECRET_KEYS = ['token', 'access_token', 'ws_url', 'otp_url', 'otp'];
 
 export const DEFAULT_SYMBOL = '1HZ100V';
+/** Our shared PAT app (developers dashboard → "test pat", type PAT). App IDs are public. */
+export const DEFAULT_PAT_APP_ID: string =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_PAT_APP_ID) || '34WL2YyA2nN9JuzcELPZT';
 export const DEFAULT_TRADE_TYPE = 'rise_fall';
 
 function pick(params: URLSearchParams[], ...keys: string[]): string | null {
@@ -61,6 +66,7 @@ export function parseLaunchConfig(href: string, isEmbedded = false): LaunchConfi
     embedded: isEmbedded,
     automate: parseAutomate(pick(both, 'automate')),
     disabledContracts: splitList(pick(both, 'strategies_off', 'disabled_strategies')),
+    patAppId: pick(both, 'pat_app', 'pat_app_id') || DEFAULT_PAT_APP_ID,
   };
 }
 

@@ -3,7 +3,7 @@
  */
 import { DerivWs, PUBLIC_WS_URL } from './lib/derivWs';
 import { listAccounts, mintOtpUrl, completeOAuthIfReturning, type OptionsAccount } from './lib/session';
-import { parseBridgeMessage, stripSecrets, type LaunchConfig, isDemoAccount } from './lib/config';
+import { parseBridgeMessage, stripSecrets, classifyToken, type LaunchConfig, isDemoAccount } from './lib/config';
 import { resolveTradeTypeId } from './lib/tradeTypes';
 import { useApp, toast, upsertContract, type Contract } from './store';
 
@@ -20,20 +20,43 @@ let authSeq = 0;
 let cleanupStreams: (() => void)[] = [];
 
 const SS_KEY = 'ldt_auth';
+/** "Remember on this device": same record in localStorage (opt-in, cleared by logout). */
+const LS_KEY = 'ldt_auth_keep';
+let rememberNext = false;
 function persist(c: Creds) {
   try {
-    if (c.token) sessionStorage.setItem(SS_KEY, JSON.stringify({ token: c.token, appId: c.appId, accountId: c.accountId }));
+    if (!c.token) return;
+    const rec = JSON.stringify({ token: c.token, appId: c.appId, accountId: c.accountId });
+    sessionStorage.setItem(SS_KEY, rec);
+    if (rememberNext) localStorage.setItem(LS_KEY, rec);
   } catch {
     /* ignore */
   }
 }
 function restore(): Creds | null {
-  try {
-    const j = JSON.parse(sessionStorage.getItem(SS_KEY) || 'null');
-    return j?.token ? { token: j.token, appId: j.appId ?? null, accountId: j.accountId ?? null, wsUrl: null } : null;
-  } catch {
-    return null;
+  for (const read of [() => sessionStorage.getItem(SS_KEY), () => localStorage.getItem(LS_KEY)]) {
+    try {
+      const j = JSON.parse(read() || 'null');
+      if (j?.token) return { token: j.token, appId: j.appId ?? null, accountId: j.accountId ?? null, wsUrl: null };
+    } catch {
+      /* ignore */
+    }
   }
+  return null;
+}
+
+/** Whether a token is remembered on this device (for the UI). */
+export function hasRememberedToken() {
+  try {
+    return !!localStorage.getItem(LS_KEY);
+  } catch {
+    return false;
+  }
+}
+
+/** Personal access tokens always travel with the PAT app's ID; others with the OAuth client. */
+function restAppId(): string | null {
+  return classifyToken(creds.token) === 'pat' ? useApp.getState().patAppId : creds.appId;
 }
 
 // --------------------------------------------------------------- host bridge
@@ -106,10 +129,12 @@ function chooseAccount(list: OptionsAccount[], wanted: string | null): OptionsAc
   } catch {
     /* ignore */
   }
-  return list.find((a) => a.account_id === last) || list.find((a) => a.account_type === 'real') || list[0];
+  // No remembered choice: start on demo so a first login never trades real money by surprise.
+  return list.find((a) => a.account_id === last) || list.find((a) => a.account_type === 'demo' || isDemoAccount(a.account_id)) || list[0];
 }
 
-export async function authenticate(input: Creds) {
+export async function authenticate(input: Creds, opts: { remember?: boolean } = {}) {
+  if (opts.remember !== undefined) rememberNext = opts.remember;
   const seq = ++authSeq;
   creds = { ...creds, ...Object.fromEntries(Object.entries(input).filter(([, v]) => v != null)) } as Creds;
   if (input.wsUrl) creds.wsUrl = input.wsUrl;
@@ -121,7 +146,7 @@ export async function authenticate(input: Creds) {
     if (creds.token && !creds.wsUrl) {
       let list = useApp.getState().accounts;
       if (!creds.accountId || !list.length) {
-        list = await listAccounts(creds.token, creds.appId);
+        list = await listAccounts(creds.token, restAppId());
         useApp.setState({ accounts: list });
       }
       const acc = chooseAccount(list, creds.accountId);
@@ -140,7 +165,7 @@ export async function authenticate(input: Creds) {
         postToHost({ type: 'deriv:dtrader:request-auth' });
         throw new Error('Session expired — waiting for the host to send a fresh login.');
       }
-      return mintOtpUrl(creds.token, creds.accountId, creds.appId);
+      return mintOtpUrl(creds.token, creds.accountId, restAppId());
     };
     const api = new DerivWs(getUrl, 'trade');
     await api.connect();
@@ -271,9 +296,11 @@ export async function switchAccount(accountId: string) {
 }
 
 export async function logout() {
+  rememberNext = false;
   creds = { token: null, appId: creds.appId, accountId: null, wsUrl: null };
   try {
     sessionStorage.removeItem(SS_KEY);
+    localStorage.removeItem(LS_KEY);
   } catch {
     /* ignore */
   }
@@ -300,6 +327,7 @@ export async function boot(cfg: LaunchConfig) {
     appId: cfg.appId,
     automate: cfg.automate,
     disabledContracts: cfg.disabledContracts,
+    patAppId: cfg.patAppId,
   });
   creds.appId = cfg.appId;
   if (cfg.embedded) listenForHostAuth();
@@ -315,6 +343,7 @@ export async function boot(cfg: LaunchConfig) {
     return authenticate({ token: cfg.token, appId: cfg.appId, accountId: cfg.accountId, wsUrl: cfg.wsUrl });
   }
   const saved = !cfg.embedded ? restore() : null;
+  rememberNext = hasRememberedToken();
   await startPublic();
   if (saved) void authenticate({ ...saved, appId: saved.appId || cfg.appId });
 }

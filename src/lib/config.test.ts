@@ -7,6 +7,10 @@ describe('launch config', () => {
     const c = parseLaunchConfig('https://t.example/?symbol=R_100&trade_type=accumulator#app_id=97996&token=ory_at_x&account_id=CR1');
     expect(c).toMatchObject({ appId: '97996', token: 'ory_at_x', accountId: 'CR1', symbol: 'R_100', tradeType: 'accumulator' });
   });
+  it('uses our shared PAT app unless the host overrides it', () => {
+    expect(parseLaunchConfig('https://t.example/').patAppId).toBe('34WL2YyA2nN9JuzcELPZT');
+    expect(parseLaunchConfig('https://t.example/?pat_app=MYPATAPP').patAppId).toBe('MYPATAPP');
+  });
   it('accepts client_id / otp_url aliases and defaults', () => {
     const c = parseLaunchConfig('https://t.example/?client_id=abc&otp_url=wss%3A%2F%2Fx%3Fotp%3D1');
     expect(c.appId).toBe('abc');

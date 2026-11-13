@@ -8,48 +8,108 @@ import { pipDecimals } from '../lib/markets';
 import { SymbolIcon } from './MarketPicker';
 import { IconChevron } from './Icons';
 
+const PAT_DOCS = 'https://developers.deriv.com/docs/intro/authentication/';
+
 function LoginDialog({ onClose }: { onClose: () => void }) {
+  const patAppId = useApp((st) => st.patAppId);
+  const [tab, setTab] = useState<'token' | 'deriv' | 'advanced'>('token');
+  const [pat, setPat] = useState('');
+  const [remember, setRemember] = useState(false);
   const [appId, setAppId] = useState(currentAppId() || '');
   const [token, setToken] = useState('');
   const [acct, setAcct] = useState('');
   const [wsUrl, setWsUrl] = useState('');
+  const patKind = classifyToken(pat);
+  const patOk = /^pat_[A-Za-z0-9]{16,}$/.test(pat.trim());
   const kind = classifyToken(token);
-  const submit = () => {
+
+  const submitPat = () => {
+    void authenticate({ token: pat.trim(), appId: null, accountId: null, wsUrl: null }, { remember });
+    onClose();
+  };
+  const submitAdvanced = () => {
     if (wsUrl.trim()) void authenticate({ token: null, appId: appId || null, accountId: acct || null, wsUrl: wsUrl.trim() });
     else if (token.trim()) void authenticate({ token: token.trim(), appId: appId || null, accountId: acct.trim() || null, wsUrl: null });
     onClose();
   };
+
   return (
     <div className="modal-bg" onClick={onClose}>
-      <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <h2>Connect a Deriv account</h2>
-        <p>Log in with Deriv (OAuth app ID), or paste a personal access token with its PAT app ID, or inject a session.</p>
-        <div className="field">
-          <label htmlFor="li-app">App ID (OAuth client)</label>
-          <input id="li-app" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="e.g. 32XYZ… or 97996" autoComplete="off" />
+      <div className="modal" role="dialog" aria-labelledby="li-title" onClick={(e) => e.stopPropagation()}>
+        <h2 id="li-title">Connect your Deriv account</h2>
+        <div className="seg" role="tablist">
+          <button role="tab" aria-selected={tab === 'token'} className={tab === 'token' ? 'on' : ''} onClick={() => setTab('token')}>Token</button>
+          <button role="tab" aria-selected={tab === 'deriv'} className={tab === 'deriv' ? 'on' : ''} onClick={() => setTab('deriv')}>Deriv login</button>
+          <button role="tab" aria-selected={tab === 'advanced'} className={tab === 'advanced' ? 'on' : ''} onClick={() => setTab('advanced')}>Advanced</button>
         </div>
-        <button type="button" className="btn accent" disabled={!appId.trim()} onClick={() => startOAuthLogin(appId.trim())}>Log in with Deriv</button>
-        <div className="or">or inject</div>
-        <div className="field">
-          <label htmlFor="li-tok">Access token</label>
-          <input id="li-tok" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="pat_… or ory_at_…" autoComplete="off" />
-          {kind === 'legacy' && <div className="hint bad">a1- API tokens are no longer accepted by Deriv's trading API.</div>}
-          {kind === 'pat' && !appId.trim() && <div className="hint bad">Personal access tokens also need your PAT app's App ID (above).</div>}
-          {kind === 'pat' && appId.trim() && <div className="hint">Personal access token — sent with App ID {appId.trim()}.</div>}
-        </div>
-        <div className="field">
-          <label htmlFor="li-acct">Account ID (optional)</label>
-          <input id="li-acct" value={acct} onChange={(e) => setAcct(e.target.value)} placeholder="first account if empty" autoComplete="off" />
-        </div>
-        <div className="field">
-          <label htmlFor="li-ws">…or one-time WebSocket URL</label>
-          <input id="li-ws" type="password" value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} placeholder="wss://api.derivws.com/…?otp=" autoComplete="off" />
-        </div>
-        <div className="row">
-          <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn" disabled={(!token.trim() && !wsUrl.trim()) || kind === 'legacy' || (kind === 'pat' && !appId.trim())}>Connect</button>
-        </div>
-      </form>
+
+        {tab === 'token' && (
+          <form className="li-form" onSubmit={(e) => { e.preventDefault(); if (patOk) submitPat(); }}>
+            <ol className="li-steps">
+              <li>In your Deriv account, create a <b>Personal access token</b> (<a href={PAT_DOCS} target="_blank" rel="noreferrer">how</a>).</li>
+              <li>Tick <b>Trade</b> only — <b className="down-t">never Payment</b>.</li>
+              <li>Copy it and paste it below.</li>
+            </ol>
+            <div className="field">
+              <label htmlFor="li-pat">Personal access token</label>
+              <input id="li-pat" type="password" value={pat} onChange={(e) => setPat(e.target.value)} placeholder="pat_…" autoComplete="off" spellCheck={false} autoFocus />
+              {pat.trim() && patKind === 'legacy' && <div className="hint bad">That is an old a1- API token — Deriv no longer accepts those. Create a personal access token instead.</div>}
+              {pat.trim() && patKind !== 'legacy' && !patOk && <div className="hint bad">Personal access tokens start with pat_.</div>}
+            </div>
+            <label className="toggle-row">
+              <span>Remember on this device</span>
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            </label>
+            {remember && <div className="hint">Anyone using this browser could trade with it. Log out to forget it.</div>}
+            <div className="hint">Your token goes straight from this page to Deriv; it is never sent to our servers. Opens your demo account first.</div>
+            <div className="row">
+              <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+              <button type="submit" className="btn accent" disabled={!patOk}>Connect</button>
+            </div>
+          </form>
+        )}
+
+        {tab === 'deriv' && (
+          <div className="li-form">
+            <p>Sign in on Deriv&apos;s own page. Needs this site&apos;s OAuth app ID.</p>
+            <div className="field">
+              <label htmlFor="li-app">OAuth app ID</label>
+              <input id="li-app" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="e.g. 34UX…" autoComplete="off" />
+            </div>
+            <div className="row">
+              <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+              <button type="button" className="btn accent" disabled={!appId.trim()} onClick={() => startOAuthLogin(appId.trim())}>Log in with Deriv</button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'advanced' && (
+          <form className="li-form" onSubmit={(e) => { e.preventDefault(); submitAdvanced(); }}>
+            <div className="field">
+              <label htmlFor="li-app2">App ID</label>
+              <input id="li-app2" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="OAuth client (PAT tokens use the PAT app)" autoComplete="off" />
+            </div>
+            <div className="field">
+              <label htmlFor="li-tok">Access token</label>
+              <input id="li-tok" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="ory_at_… or pat_…" autoComplete="off" />
+              {kind === 'legacy' && <div className="hint bad">a1- API tokens are no longer accepted by Deriv&apos;s trading API.</div>}
+              {kind === 'pat' && <div className="hint">Personal access token — sent with the PAT app ID {patAppId}.</div>}
+            </div>
+            <div className="field">
+              <label htmlFor="li-acct">Account ID (optional)</label>
+              <input id="li-acct" value={acct} onChange={(e) => setAcct(e.target.value)} placeholder="demo account if empty" autoComplete="off" />
+            </div>
+            <div className="field">
+              <label htmlFor="li-ws">…or one-time WebSocket URL</label>
+              <input id="li-ws" type="password" value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} placeholder="wss://api.derivws.com/…?otp=" autoComplete="off" />
+            </div>
+            <div className="row">
+              <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+              <button type="submit" className="btn" disabled={(!token.trim() && !wsUrl.trim()) || kind === 'legacy'}>Connect</button>
+            </div>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

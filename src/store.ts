@@ -85,6 +85,7 @@ export interface AppState {
   embedded: boolean;
   automate: 'on' | 'off' | 'demo';
   disabledContracts: string[];
+  patAppId: string;
 
   accounts: OptionsAccount[];
   accountId: string | null;
@@ -147,6 +148,7 @@ export const useApp = create<AppState>(() => ({
   embedded: false,
   automate: 'on',
   disabledContracts: [],
+  patAppId: '34WL2YyA2nN9JuzcELPZT',
 
   accounts: [],
   accountId: null,
