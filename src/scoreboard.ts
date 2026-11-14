@@ -6,14 +6,16 @@
 import { create } from 'zustand';
 import { useApp } from './store';
 import { predict, PLATFORM_STRATEGIES, type Candidate, type PlatformStrategyId } from './lib/platformSignals';
-import { scoreCandidate, addResult, type Tallies } from './lib/scoring';
+import { scoreCandidate, addResult, addDurResult, DURATIONS, type Tallies, type DurTallies } from './lib/scoring';
 import { lastDigit, pipDecimals } from './lib/markets';
 
 interface ScoreState {
   symbol: string | null;
   tallies: Tallies;
+  /** Predicted vs actual win rate per strategy and tick duration. */
+  durTallies: DurTallies;
 }
-export const useScores = create<ScoreState>(() => ({ symbol: null, tallies: {} }));
+export const useScores = create<ScoreState>(() => ({ symbol: null, tallies: {}, durTallies: {} }));
 
 // Touch needs the barrier path, so it keeps Deriv's implied price instead.
 const IDS = PLATFORM_STRATEGIES.map((s) => s.id).filter((id) => id !== 'touch') as PlatformStrategyId[];
@@ -26,7 +28,8 @@ let quotes: number[] = [];
 let digits: number[] = [];
 let times: number[] = [];
 let base = 0; // absolute index of quotes[0]
-let pending: { c: Candidate; i: number }[] = [];
+/** dur: a what-if variant at another duration (feeds durTallies only). */
+let pending: { c: Candidate; i: number; dur?: boolean }[] = [];
 let lastScored = 0; // epoch of the last tick whose signals were scored (no double counting)
 let saveTimer: number | undefined;
 
@@ -35,11 +38,11 @@ const key = (s: string) => `ldt_scores_${s}`;
 function load(s: string) {
   try {
     const j = JSON.parse(localStorage.getItem(key(s)) || 'null');
-    if (j?.tallies) return { tallies: j.tallies as Tallies, lastScored: Number(j.lastScored) || 0 };
+    if (j?.tallies) return { tallies: j.tallies as Tallies, durTallies: (j.durTallies || {}) as DurTallies, lastScored: Number(j.lastScored) || 0 };
   } catch {
     /* ignore */
   }
-  return { tallies: {} as Tallies, lastScored: 0 };
+  return { tallies: {} as Tallies, durTallies: {} as DurTallies, lastScored: 0 };
 }
 
 function save() {
@@ -47,7 +50,8 @@ function save() {
   saveTimer = window.setTimeout(() => {
     if (!sym) return;
     try {
-      localStorage.setItem(key(sym), JSON.stringify({ tallies: useScores.getState().tallies, lastScored }));
+      const st = useScores.getState();
+      localStorage.setItem(key(sym), JSON.stringify({ tallies: st.tallies, durTallies: st.durTallies, lastScored }));
     } catch {
       /* ignore */
     }
@@ -60,13 +64,19 @@ function signalsAt(local: number) {
   const ds = digits.slice(from, local + 1);
   for (const id of IDS) {
     const c = predict(id, qs, ds, dec);
-    if (c?.confident) pending.push({ c, i: base + local });
+    if (!c?.confident) continue;
+    pending.push({ c, i: base + local });
+    for (const d of DURATIONS) {
+      if (c.strategy === 'asian' && d < 2) continue; // an Asian window needs 2+ ticks
+      pending.push({ c: { ...c, duration: d }, i: base + local, dur: true });
+    }
   }
 }
 
 function resolve() {
   const lastAbs = base + quotes.length - 1;
   let tallies = useScores.getState().tallies;
+  let durTallies = useScores.getState().durTallies;
   let changed = false;
   const keep: typeof pending = [];
   for (const p of pending) {
@@ -78,12 +88,18 @@ function resolve() {
     }
     const won = scoreCandidate(p.c, quotes, digits, local);
     if (won === null) continue;
-    tallies = { ...tallies, [p.c.strategy]: addResult(tallies[p.c.strategy], won) };
+    if (p.dur) {
+      const byDur = { ...(durTallies[p.c.strategy] || {}) };
+      byDur[p.c.duration] = addDurResult(byDur[p.c.duration], won, p.c.pWin);
+      durTallies = { ...durTallies, [p.c.strategy]: byDur };
+    } else {
+      tallies = { ...tallies, [p.c.strategy]: addResult(tallies[p.c.strategy], won) };
+    }
     changed = true;
   }
   pending = keep;
   if (changed) {
-    useScores.setState({ tallies });
+    useScores.setState({ tallies, durTallies });
     save();
   }
 }
@@ -131,7 +147,7 @@ export function startScoreboard() {
       digits = [];
       times = [];
       pending = [];
-      useScores.setState({ symbol: sym, tallies: saved.tallies });
+      useScores.setState({ symbol: sym, tallies: saved.tallies, durTallies: saved.durTallies });
     }
     if (s.ticks === prev.ticks || !s.ticks.length) return;
     dec = pipDecimals(s.pip);

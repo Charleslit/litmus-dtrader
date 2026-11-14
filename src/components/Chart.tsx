@@ -12,7 +12,9 @@ function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-type Kind = 'area' | 'candles';
+type Kind = 'area' | 'candles' | 'hollow' | 'ohlc';
+const BAR_KINDS: Kind[] = ['candles', 'hollow', 'ohlc'];
+const isBarKind = (k: Kind) => BAR_KINDS.includes(k);
 const INTERVALS: [number, string][] = [
   [0, '1 tick'], [60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min'], [900, '15 min'],
   [1800, '30 min'], [3600, '1 hour'], [7200, '2 hours'], [14400, '4 hours'], [28800, '8 hours'], [86400, '1 day'],
@@ -66,6 +68,8 @@ export default function Chart() {
   const chart = useRef<IChartApi | null>(null);
   const area = useRef<ISeriesApi<'Area'> | null>(null);
   const candles = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const hollow = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const ohlc = useRef<ISeriesApi<'Bar'> | null>(null);
   const lines = useRef<IPriceLine[]>([]);
   const [kind, setKind] = useState<Kind>(() => loadPref('ldt_chart_kind', 'area'));
   const [interval, setIntervalSec] = useState<number>(() => loadPref('ldt_chart_iv', 0));
@@ -80,8 +84,15 @@ export default function Chart() {
   const status = useApp((s) => s.status);
   const tt = useTradeType();
   const decimals = pipDecimals(pip);
-  // Tick data can't be drawn as candles: fall back to 1-minute bars.
-  const gran = kind === 'candles' && interval === 0 ? 60 : interval;
+  // Tick data can't be drawn as bars: 1 tick is greyed out for those kinds, and an old
+  // saved "1 tick" falls back to 1-minute bars (the menu shows that, see below).
+  const barKind = isBarKind(kind);
+  const gran = barKind && interval === 0 ? 60 : interval;
+  useEffect(() => {
+    if (barKind && interval === 0) setIntervalSec(60);
+  }, [barKind, interval]);
+  const activeSeries = () =>
+    kind === 'area' ? area.current : kind === 'hollow' ? hollow.current : kind === 'ohlc' ? ohlc.current : candles.current;
 
   useEffect(() => savePref('ldt_chart_kind', kind), [kind]);
   useEffect(() => savePref('ldt_chart_iv', interval), [interval]);
@@ -107,11 +118,19 @@ export default function Chart() {
       upColor: cssVar('--up'), downColor: cssVar('--down'), borderVisible: false,
       wickUpColor: cssVar('--up'), wickDownColor: cssVar('--down'), visible: false,
     });
+    hollow.current = c.addCandlestickSeries({
+      upColor: 'transparent', downColor: cssVar('--down'), borderVisible: true,
+      borderUpColor: cssVar('--up'), borderDownColor: cssVar('--down'),
+      wickUpColor: cssVar('--up'), wickDownColor: cssVar('--down'), visible: false,
+    });
+    ohlc.current = c.addBarSeries({ upColor: cssVar('--up'), downColor: cssVar('--down'), thinBars: false, visible: false });
     return () => {
       c.remove();
       chart.current = null;
       area.current = null;
       candles.current = null;
+      hollow.current = null;
+      ohlc.current = null;
       lines.current = [];
     };
   }, [theme]);
@@ -120,11 +139,16 @@ export default function Chart() {
     const fmt = { type: 'price' as const, precision: decimals, minMove: 1 / 10 ** decimals };
     area.current?.applyOptions({ priceFormat: fmt });
     candles.current?.applyOptions({ priceFormat: fmt });
+    hollow.current?.applyOptions({ priceFormat: fmt });
+    ohlc.current?.applyOptions({ priceFormat: fmt });
   }, [decimals, theme]);
 
   useEffect(() => {
-    chart.current?.applyOptions({ timeScale: { secondsVisible: gran < 60 } });
-  }, [gran, theme]);
+    // Bars need room to read like dtrader's: wide by default, ticks stay dense.
+    chart.current?.applyOptions({
+      timeScale: { secondsVisible: gran < 60, barSpacing: barKind ? 14 : 6, minBarSpacing: barKind ? 3 : 0.5 },
+    });
+  }, [gran, barKind, theme]);
 
   // OHLC stream for any interval > tick
   useEffect(() => {
@@ -148,17 +172,22 @@ export default function Chart() {
 
   // draw
   useEffect(() => {
-    if (!area.current || !candles.current) return;
-    const showCandles = kind === 'candles';
-    area.current.applyOptions({ visible: !showCandles });
-    candles.current.applyOptions({ visible: showCandles });
-    if (showCandles) {
-      candles.current.setData(bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })));
-    } else if (gran === 0) {
-      area.current.setData(ticks.map((t) => ({ time: t.time as UTCTimestamp, value: t.quote })));
-    } else {
-      area.current.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })));
+    if (!area.current || !candles.current || !hollow.current || !ohlc.current) return;
+    // Hidden series are emptied, not just hidden: their points stay on the shared time
+    // scale otherwise, so 1-minute candles sat between hundreds of invisible ticks (thin,
+    // widely spaced bars and doubled time labels).
+    const all = { area: area.current, candles: candles.current, hollow: hollow.current, ohlc: ohlc.current } as const;
+    for (const [k, srs] of Object.entries(all)) {
+      const on = k === kind;
+      srs.applyOptions({ visible: on });
+      if (!on) srs.setData([]);
     }
+    const ohlcData = bars.map((b) => ({ ...b, time: b.time as UTCTimestamp }));
+    if (kind === 'candles') candles.current.setData(ohlcData);
+    else if (kind === 'hollow') hollow.current.setData(ohlcData);
+    else if (kind === 'ohlc') ohlc.current.setData(ohlcData);
+    else if (gran === 0) area.current.setData(ticks.map((t) => ({ time: t.time as UTCTimestamp, value: t.quote })));
+    else area.current.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })));
   }, [ticks, bars, kind, gran, theme]);
 
   useEffect(() => {
@@ -168,14 +197,15 @@ export default function Chart() {
   // contract overlays: entry/exit markers, barriers
   const mine = useMemo(() => Object.values(contracts).filter((c) => c.underlying === symbol), [contracts, symbol]);
   useEffect(() => {
-    const series = kind === 'area' ? area.current : candles.current;
+    const series = activeSeries();
     if (!series) return;
     lines.current.forEach((l) => {
-      try {
-        area.current?.removePriceLine(l);
-        candles.current?.removePriceLine(l);
-      } catch {
-        /* line belonged to the other series */
+      for (const srs of [area.current, candles.current, hollow.current, ohlc.current]) {
+        try {
+          srs?.removePriceLine(l);
+        } catch {
+          /* line belonged to another series */
+        }
       }
     });
     lines.current = [];
@@ -186,6 +216,8 @@ export default function Chart() {
     };
     const markers: SeriesMarker<Time>[] = [];
     const snap = (t: number) => (gran > 0 ? Math.floor(t / gran) * gran : t);
+    // On bars, many trades share one bar: one summary marker per bar instead of a stack of arrows.
+    const perBar = new Map<number, { w: number; l: number; net: number }>();
     for (const c of mine) {
       const live = c.status === 'open' && !c.is_sold;
       if (live) {
@@ -193,13 +225,32 @@ export default function Chart() {
         if (c.high_barrier) add(c.high_barrier, cssVar('--accent'), 'High');
         if (c.low_barrier) add(c.low_barrier, cssVar('--accent'), 'Low');
       }
-      if (c.entry_tick_time) {
+      if (c.entry_tick_time && (!barKind || live)) {
         markers.push({ time: snap(c.entry_tick_time) as UTCTimestamp, position: 'inBar', color: cssVar('--text'), shape: 'circle', text: '' });
       }
       if (c.exit_tick_time && !live) {
         const won = (c.profit ?? 0) >= 0;
-        markers.push({ time: snap(c.exit_tick_time) as UTCTimestamp, position: won ? 'aboveBar' : 'belowBar', color: won ? cssVar('--up') : cssVar('--down'), shape: won ? 'arrowDown' : 'arrowUp', text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}` });
+        if (barKind) {
+          const t = snap(c.exit_tick_time);
+          const b = perBar.get(t) || { w: 0, l: 0, net: 0 };
+          if (won) b.w++;
+          else b.l++;
+          b.net += c.profit ?? 0;
+          perBar.set(t, b);
+        } else {
+          markers.push({ time: snap(c.exit_tick_time) as UTCTimestamp, position: won ? 'aboveBar' : 'belowBar', color: won ? cssVar('--up') : cssVar('--down'), shape: won ? 'arrowDown' : 'arrowUp', text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}` });
+        }
       }
+    }
+    for (const [t, b] of perBar) {
+      const up = b.net >= 0;
+      markers.push({
+        time: t as UTCTimestamp,
+        position: up ? 'aboveBar' : 'belowBar',
+        color: up ? cssVar('--up') : cssVar('--down'),
+        shape: up ? 'arrowDown' : 'arrowUp',
+        text: `${b.w}W ${b.l}L ${up ? '+' : ''}${b.net.toFixed(2)}`,
+      });
     }
     if (tt.id === 'accumulator' && !mine.some((c) => c.status === 'open' && !c.is_sold)) {
       const d = proposals.buy?.details;
@@ -209,7 +260,7 @@ export default function Chart() {
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     const first = gran === 0 ? useApp.getState().ticks[0]?.time ?? 0 : bars[0]?.time ?? 0;
     series.setMarkers(markers.filter((m) => (m.time as number) >= first));
-  }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran]);
+  }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind]);
 
   const zoom = (f: number) => {
     const ts = chart.current?.timeScale();
@@ -242,7 +293,7 @@ export default function Chart() {
         <ServerClock />
         <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))}>
           {INTERVALS.map(([v, l]) => (
-            <option key={v} value={v}>{l}</option>
+            <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
           ))}
         </select>
         <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen">⤢</button>
@@ -250,6 +301,12 @@ export default function Chart() {
       <div className="chart-tools">
         <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Area chart" aria-label="Area chart" onClick={() => setKind('area')}><IconArea /></button>
         <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="Candles" aria-label="Candles" onClick={() => setKind('candles')}><IconCandle /></button>
+        <button className={`tool ${kind === 'hollow' ? 'on' : ''}`} title="Hollow candles" aria-label="Hollow candles" onClick={() => setKind('hollow')}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M8 3v4M8 15v6M16 3v6M16 17v4" /><rect x="5.5" y="7" width="5" height="8" rx="1" /><rect x="13.5" y="9" width="5" height="8" rx="1" fill="currentColor" /></svg>
+        </button>
+        <button className={`tool ${kind === 'ohlc' ? 'on' : ''}`} title="OHLC bars" aria-label="OHLC bars" onClick={() => setKind('ohlc')}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M8 4v15M5 8h3M8 15h3M16 6v14M13 10h3M16 17h3" /></svg>
+        </button>
       </div>
       <div className="zoom">
         <button onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>

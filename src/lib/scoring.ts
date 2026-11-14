@@ -86,6 +86,32 @@ export function scoreCandidate(c: Candidate, quotes: number[], digits: number[],
 
 export type Tallies = Partial<Record<PlatformStrategyId, Tally>>;
 
+/**
+ * Predicted vs result by duration: every confident signal is also scored as if it had
+ * been bought for each of these tick durations, keeping the model's predicted win
+ * probability next to what actually happened. Display only; ranking uses Tallies.
+ */
+export const DURATIONS = [1, 2, 3, 5, 10] as const;
+export interface DurTally {
+  n: number;
+  w: number;
+  /** Sum of the model's predicted win probability over the n signals. */
+  p: number;
+}
+export type DurTallies = Partial<Record<PlatformStrategyId, Record<number, DurTally>>>;
+
+export function addDurResult(t: DurTally | undefined, won: boolean, pWin: number): DurTally {
+  let n = (t?.n ?? 0) + 1;
+  let w = (t?.w ?? 0) + (won ? 1 : 0);
+  let p = (t?.p ?? 0) + (Number.isFinite(pWin) ? pWin : 0.5);
+  if (n > TALLY_CAP) {
+    n /= 2;
+    w /= 2;
+    p /= 2;
+  }
+  return { n, w, p };
+}
+
 /** Expected value per $1 using the measured rate (Touch: Deriv's implied probability). */
 export function measuredEV(c: Candidate, tallies: Tallies, payoutRatio: number, impliedP?: number): { p: number; ev: number } {
   if (c.strategy === 'touch' && impliedP != null) return { p: impliedP, ev: impliedP * (1 + payoutRatio) - 1 };

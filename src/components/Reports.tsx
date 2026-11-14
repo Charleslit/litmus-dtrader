@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../store';
+import PredictionChart from './PredictionChart';
 
-type Tab = 'trades' | 'statement';
+type Tab = 'trades' | 'statement' | 'predictions';
 const RANGES: [string, number][] = [['Today', 1], ['7 days', 7], ['30 days', 30], ['All', 0]];
 
 function fmtTime(epoch?: number) {
@@ -29,7 +30,7 @@ export default function Reports() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (mode !== 'authed' || !api || status !== 'open') return;
+    if (tab === 'predictions' || mode !== 'authed' || !api || status !== 'open') return;
     let cancelled = false;
     setLoading(true);
     setErr(null);
@@ -70,12 +71,13 @@ export default function Reports() {
         <div className="tabs">
           <button className={`tab ${tab === 'trades' ? 'on' : ''}`} onClick={() => setTab('trades')}>Trade table</button>
           <button className={`tab ${tab === 'statement' ? 'on' : ''}`} onClick={() => setTab('statement')}>Statement</button>
+          <button className={`tab ${tab === 'predictions' ? 'on' : ''}`} onClick={() => setTab('predictions')}>Predictions</button>
         </div>
-        <div className="tabs">
+        {tab !== 'predictions' && <div className="tabs">
           {RANGES.map(([l, d]) => (
             <button key={l} className={`tab ${days === d ? 'on' : ''}`} onClick={() => setDays(d)}>{l}</button>
           ))}
-        </div>
+        </div>}
         <span style={{ flex: 1 }} />
         {total != null && rows.length > 0 && (
           <span className="num">
@@ -83,10 +85,12 @@ export default function Reports() {
             <b className={total >= 0 ? 'up-t' : 'down-t'}>{total >= 0 ? '+' : ''}{total.toFixed(2)} {currency}</b>
           </span>
         )}
-        <button className="btn ghost" onClick={download} disabled={!rows.length}>Export CSV</button>
+        {tab !== 'predictions' && <button className="btn ghost" onClick={download} disabled={!rows.length}>Export CSV</button>}
       </div>
       <div className="reports-body">
-        {mode !== 'authed' ? (
+        {tab === 'predictions' ? (
+          <PredictionChart />
+        ) : mode !== 'authed' ? (
           <div className="empty">Log in to see your trade history and statement.</div>
         ) : err ? (
           <div className="empty">{err}</div>

@@ -468,3 +468,27 @@ input { font: inherit; color: inherit; }
 .li-steps a { color: var(--accent); }
 .modal .toggle-row input { width: 18px; height: 18px; accent-color: var(--accent); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Predicted vs result per duration (Reports → Predictions) */
+.pred { padding: 12px 4px; max-width: 760px; }
+.pred-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.pred-legend { font-size: 12px; color: var(--text-3); display: inline-flex; gap: 6px; align-items: center; }
+.pred-key { display: inline-block; width: 12px; height: 10px; border-radius: 2px; }
+.pred-key--pred { border: 1.5px solid var(--text-3); }
+.pred-key--act { background: var(--up); margin-left: 10px; }
+.pred-svg { width: 100%; height: auto; display: block; }
+.pred-grid { stroke: var(--line); stroke-width: 1; }
+.pred-even { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 4 4; }
+.pred-axis { fill: var(--text-3); font-size: 11px; font-family: var(--mono); }
+.pred-n { font-size: 10px; }
+.pred-bar-pred { fill: transparent; stroke: var(--text-3); stroke-width: 1.5; }
+.pred-bar-up { fill: var(--up); }
+.pred-bar-down { fill: var(--down); }
+.pred-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+.pred-table th, .pred-table td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.pred-table th:first-child, .pred-table td:first-child { text-align: left; }
+.pred-table th { color: var(--text-3); font-weight: 500; }
+.pred-table .up { color: var(--up); }
+.pred-table .down { color: var(--down); }
+.pred-note, .pred-empty { color: var(--text-3); font-size: 12px; margin-top: 10px; line-height: 1.5; }
+.pred-empty { padding: 24px; }
