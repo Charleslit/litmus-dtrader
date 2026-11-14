@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bollinger, describeTrend, ema, rsi, sma, supportResistance, trendChannel } from './indicators';
+import { bollinger, describeTrend, ema, rsi, sma, smartRead, supportResistance, trendChannel } from './indicators';
 
 describe('indicators', () => {
   it('sma and ema line up with the input', () => {
@@ -46,5 +46,29 @@ describe('indicators', () => {
     expect(ch.slope).toBeCloseTo(0.1, 2);
     expect(describeTrend(ch, vals[vals.length - 1])).toBe('Uptrend');
     expect(describeTrend({ slope: 0, band: 1 }, 100)).toBe('Sideways');
+  });
+});
+
+describe('smartRead', () => {
+  const series = (f: (i: number) => number) => {
+    const c = Array.from({ length: 120 }, (_, i) => f(i));
+    return { c, h: c.map((x) => x + 0.3), l: c.map((x) => x - 0.3) };
+  };
+  it('leans Higher on a steady climb and Lower on a steady fall', () => {
+    const up = series((i) => 100 + i * 0.2 + (i % 2 ? 0.1 : -0.1));
+    expect(smartRead(up.h, up.l, up.c, [], 3)!.lean).toBe('Higher');
+    const dn = series((i) => 200 - i * 0.2 + (i % 2 ? 0.1 : -0.1));
+    expect(smartRead(dn.h, dn.l, dn.c, [], 3)!.lean).toBe('Lower');
+  });
+  it('makes no call on a flat zig-zag, and flags a level in the way', () => {
+    const flat = series((i) => 100 + (i % 2 ? 0.2 : -0.2));
+    expect(smartRead(flat.h, flat.l, flat.c, [], 3)!.lean).toBeNull();
+    const dn = series((i) => 200 - i * 0.2 + (i % 2 ? 0.1 : -0.1));
+    const last = dn.c[dn.c.length - 1];
+    const r = smartRead(dn.h, dn.l, dn.c, [{ kind: 'support', price: last - 0.1, touches: 4 }], 3)!;
+    expect(r.watch?.kind).toBe('support');
+  });
+  it('needs enough history', () => {
+    expect(smartRead([1], [1], [1], [])).toBeNull();
   });
 });

@@ -7,11 +7,13 @@ import { useApp } from '../store';
 import { useTradeType } from '../hooks';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
-import { bollinger, describeTrend, ema, rsi, sma, supportResistance, trendChannel } from '../lib/indicators';
+import { bollinger, describeTrend, ema, rsi, sma, smartRead, supportResistance, trendChannel } from '../lib/indicators';
 
 /** Indicators and smart (automatic) drawings, toggled from the chart toolbar. */
-type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean };
-const NO_STUDIES: Studies = { sma: false, ema: false, bb: false, rsi: false, sr: false, channel: false };
+type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean; read: boolean };
+const NO_STUDIES: Studies = { sma: false, ema: false, bb: false, rsi: false, sr: false, channel: false, read: false };
+/** The smart read looks this many candles ahead (3 × 1 min = the next 3 minutes). */
+const READ_AHEAD = 3;
 type Drawing = { type: 'h'; price: number } | { type: 't'; a: { time: number; price: number }; b: { time: number; price: number } };
 
 function cssVar(name: string) {
@@ -376,6 +378,34 @@ export default function Chart() {
     if (studies.rsi && rs) rs.setData(toData(rsi(closes, 14)));
   }, [studies, ticks, bars, kind, gran, theme]);
 
+  // Smart read: Higher / Lower for the next READ_AHEAD candles, from closed candles only, so
+  // the call holds for the whole candle. Recomputed when a new candle opens, and scored on
+  // every past candle in view so the track record is always on screen next to the call.
+  const lastBarTime = bars.length ? bars[bars.length - 1].time : 0;
+  const [readOpen, setReadOpen] = useState(false);
+  const read = useMemo(() => {
+    if (!studies.read || gran === 0 || bars.length < 70) return null;
+    const closed = bars.slice(0, -1);
+    const h = closed.map((b) => b.high);
+    const l = closed.map((b) => b.low);
+    const c = closed.map((b) => b.close);
+    const now = smartRead(h, l, c, supportResistance(h, l, c[c.length - 1]), READ_AHEAD);
+    let calls = 0;
+    let right = 0;
+    for (let i = 60; i + READ_AHEAD < c.length; i++) {
+      const r = smartRead(h.slice(0, i), l.slice(0, i), c.slice(0, i), [], READ_AHEAD);
+      if (!r?.lean) continue;
+      const entry = c[i - 1];
+      const exit = c[i - 1 + READ_AHEAD];
+      calls++;
+      if (r.lean === 'Higher' ? exit > entry : exit < entry) right++;
+    }
+    return now ? { ...now, calls, right, candles: c.length } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studies.read, gran, lastBarTime, symbol]);
+  const aheadLabel = gran >= 60 ? `${(READ_AHEAD * gran) / 60} min` : `${READ_AHEAD * gran} s`;
+  const fmtP = (x: number) => x.toFixed(Math.max(2, decimals));
+
   // User drawings: only rebuilt when they (or the series) change, not on every tick.
   const hasData = gran === 0 ? ticks.length > 0 : bars.length > 0;
   useEffect(() => {
@@ -501,6 +531,33 @@ export default function Chart() {
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
       {trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
+      {studies.read && gran === 0 && <div className="smart-read"><span className="smart-read__muted">Smart read needs candles: pick 1 min</span></div>}
+      {read && (
+        <div className={`smart-read ${read.lean === 'Higher' ? 'up' : read.lean === 'Lower' ? 'down' : ''}${trendLabel ? ' below-badge' : ''}`}>
+          <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen}>
+            <span className="smart-read__label">Next {aheadLabel}</span>
+            <strong>{read.lean ?? 'No call'}</strong>
+            {read.calls > 0 && (
+              <span className="smart-read__muted num" title={`Scored on the last ${read.candles} candles: called ${read.calls} times, right ${read.right}`}>
+                right {((read.right / read.calls) * 100).toFixed(0)}% of {read.calls}
+              </span>
+            )}
+            <span className="smart-read__caret">{readOpen ? '▴' : '▾'}</span>
+          </button>
+          {readOpen && (
+            <div className="smart-read__body">
+              {read.reasons.map((r) => <div key={r}>{r}</div>)}
+              {read.watch && (
+                <div className="smart-read__watch">
+                  Watch: {read.watch.kind} {fmtP(read.watch.price)} ({read.watch.kind === 'support' ? 'S' : 'R'}{read.watch.touches}) is {fmtP(read.watch.distance)} away
+                </div>
+              )}
+              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? 'Enter at the start of a candle; the call holds until the next one.' : 'The checks disagree, so it makes no call.'}</div>
+              <div className="smart-read__muted">Scored on the last {read.candles} candles: right {read.right} of {read.calls} calls. Rise/Fall pays about 1.8×, so it needs roughly 56% to make money. A random market gives no guaranteed edge.</div>
+            </div>
+          )}
+        </div>
+      )}
       {drawMode && (
         <div className="draw-hint">
           {drawMode === 'h' ? 'Click the chart to place a horizontal line' : pendingPoint.current ? 'Click the second point' : 'Click the first point of the trend line'}
@@ -549,6 +606,7 @@ export default function Chart() {
           <div className="chart-menu__title">Smart (automatic)</div>
           <label><input type="checkbox" checked={studies.sr} onChange={() => toggle('sr')} /> Support / resistance</label>
           <label><input type="checkbox" checked={studies.channel} onChange={() => toggle('channel')} /> Trend channel</label>
+          <label><input type="checkbox" checked={studies.read} onChange={() => toggle('read')} /> Smart read (Higher / Lower)</label>
         </div>
       )}
       {menu === 'draw' && (

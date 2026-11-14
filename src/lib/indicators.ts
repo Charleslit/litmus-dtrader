@@ -145,3 +145,63 @@ export function describeTrend(ch: { slope: number; band: number }, last: number)
   if (perPoint < 0.000005 || Math.abs(ch.slope) * 20 < ch.band * 0.25) return 'Sideways';
   return ch.slope > 0 ? 'Uptrend' : 'Downtrend';
 }
+
+export interface SmartRead {
+  /** 'Higher' / 'Lower' when at least `need` of the 5 checks agree, otherwise null (no call). */
+  lean: 'Higher' | 'Lower' | null;
+  /** Net vote, -5 … +5. */
+  score: number;
+  reasons: string[];
+  /** Typical move over the horizon (1 standard deviation of bar-to-bar changes × √horizon). */
+  move: number;
+  /** The nearest support / resistance level in the lean's way, if it is within one typical move. */
+  watch: { kind: 'support' | 'resistance'; price: number; touches: number; distance: number } | null;
+}
+
+/**
+ * The read a chart trader makes by eye, as five votes: price vs the 20 average, the 20
+ * average's slope, price vs the 50 EMA, recent highs/lows (higher highs or lower lows),
+ * and RSI. A lean needs `need` (default 3) of them to agree. Synthetic indices are random,
+ * so this is a description of the chart, not an edge; the chart scores every call.
+ */
+export function smartRead(highs: number[], lows: number[], closes: number[], levels: Level[], horizon = 3, need = 3): SmartRead | null {
+  const n = closes.length;
+  if (n < 60) return null;
+  const last = closes[n - 1];
+  const s20 = sma(closes, 20);
+  const e50 = ema(closes, 50);
+  const r = rsi(closes, 14)[n - 1];
+  const s = s20[n - 1] as number;
+  const sPrev = s20[n - 6] as number;
+  const e = e50[n - 1] as number;
+  const votes: [number, string][] = [];
+  votes.push(last > s ? [1, 'Price above the 20 average'] : [-1, 'Price below the 20 average']);
+  votes.push(s > sPrev ? [1, '20 average rising'] : [-1, '20 average falling']);
+  votes.push(last > e ? [1, 'Price above the 50 EMA'] : [-1, 'Price below the 50 EMA']);
+  const hiNow = Math.max(...highs.slice(-3));
+  const hiPrev = Math.max(...highs.slice(-6, -3));
+  const loNow = Math.min(...lows.slice(-3));
+  const loPrev = Math.min(...lows.slice(-6, -3));
+  if (hiNow < hiPrev && loNow < loPrev) votes.push([-1, 'Lower highs and lows']);
+  else if (hiNow > hiPrev && loNow > loPrev) votes.push([1, 'Higher highs and lows']);
+  else votes.push([0, 'Highs and lows mixed']);
+  if (r != null && r >= 55) votes.push([1, `RSI ${r.toFixed(0)}, firm`]);
+  else if (r != null && r <= 45) votes.push([-1, `RSI ${r.toFixed(0)}, weak`]);
+  else votes.push([0, `RSI ${r != null ? r.toFixed(0) : '—'}, neutral`]);
+  const score = votes.reduce((a, [v]) => a + v, 0);
+  const lean = score >= need ? 'Higher' : score <= -need ? 'Lower' : null;
+  let v = 0;
+  for (let i = n - 50; i < n; i++) v += (closes[i] - closes[i - 1]) ** 2;
+  const move = Math.sqrt(v / 50) * Math.sqrt(horizon);
+  let watch: SmartRead['watch'] = null;
+  if (lean) {
+    const kind = lean === 'Higher' ? 'resistance' : 'support';
+    const inWay = levels
+      .filter((l) => l.kind === kind)
+      .map((l) => ({ ...l, distance: Math.abs(l.price - last) }))
+      .filter((l) => l.distance <= move)
+      .sort((a, b) => a.distance - b.distance)[0];
+    if (inWay) watch = { kind, price: inWay.price, touches: inWay.touches, distance: inWay.distance };
+  }
+  return { lean, score, reasons: votes.map(([x, t]) => `${x > 0 ? '▲' : x < 0 ? '▼' : '•'} ${t}`), move, watch };
+}
