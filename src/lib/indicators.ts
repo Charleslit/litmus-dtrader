@@ -205,3 +205,32 @@ export function smartRead(highs: number[], lows: number[], closes: number[], lev
   }
   return { lean, score, reasons: votes.map(([x, t]) => `${x > 0 ? '▲' : x < 0 ? '▼' : '•'} ${t}`), move, watch };
 }
+
+/** How a directional contract settles: exit vs entry, or (Asians) last tick vs the average. */
+export type ReadSettle = 'endpoint' | 'asian';
+
+/**
+ * Track record of smartRead on past points: each point is read with only what came before
+ * it and settled `ahead` points later, the way the contract would be.
+ */
+export function scoreSmartRead(highs: number[], lows: number[], closes: number[], ahead: number, window = 400, settle: ReadSettle = 'endpoint'): { calls: number; right: number; points: number } {
+  let calls = 0;
+  let right = 0;
+  const n = closes.length;
+  const start = Math.max(60, n - window - ahead);
+  for (let i = start; i + ahead <= n - 1; i++) {
+    const r = smartRead(highs.slice(0, i), lows.slice(0, i), closes.slice(0, i), [], ahead);
+    if (!r?.lean) continue;
+    const entry = closes[i - 1];
+    const exit = closes[i - 1 + ahead];
+    let ref = entry;
+    if (settle === 'asian') {
+      let sum = 0;
+      for (let j = i - 1; j <= i - 1 + ahead; j++) sum += closes[j];
+      ref = sum / (ahead + 1);
+    }
+    calls++;
+    if (r.lean === 'Higher' ? exit > ref : exit < ref) right++;
+  }
+  return { calls, right, points: n - start };
+}

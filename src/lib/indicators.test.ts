@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bollinger, describeTrend, ema, rsi, sma, smartRead, supportResistance, trendChannel } from './indicators';
+import { bollinger, describeTrend, ema, rsi, sma, smartRead, scoreSmartRead, supportResistance, trendChannel } from './indicators';
 
 describe('indicators', () => {
   it('sma and ema line up with the input', () => {
@@ -70,5 +70,18 @@ describe('smartRead', () => {
   });
   it('needs enough history', () => {
     expect(smartRead([1], [1], [1], [])).toBeNull();
+  });
+});
+
+describe('scoreSmartRead', () => {
+  it('scores a steady climb as right for both settle rules', () => {
+    const c = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2 + (i % 2 ? 0.1 : -0.1));
+    const h = c.map((x) => x + 0.3);
+    const l = c.map((x) => x - 0.3);
+    const e = scoreSmartRead(h, l, c, 3, 100, 'endpoint');
+    expect(e.calls).toBeGreaterThan(50);
+    expect(e.right / e.calls).toBeGreaterThan(0.9);
+    const a = scoreSmartRead(h, l, c, 5, 100, 'asian');
+    expect(a.right / a.calls).toBeGreaterThan(0.9);
   });
 });

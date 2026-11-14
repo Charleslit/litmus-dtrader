@@ -536,3 +536,4 @@ input { font: inherit; color: inherit; }
 .smart-read__caret { margin-left: auto; color: var(--text-3); }
 .smart-read__body { padding: 0 10px 8px; display: grid; gap: 3px; line-height: 1.4; }
 .smart-read__watch { color: var(--text); }
+.smart-read__ok { color: var(--up); }
