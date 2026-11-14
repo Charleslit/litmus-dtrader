@@ -14,7 +14,8 @@ import { bollinger, describeTrend, ema, rsi, sma, scoreSmartRead, smartRead, sup
 type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean; read: boolean };
 const NO_STUDIES: Studies = { sma: false, ema: false, bb: false, rsi: false, sr: false, channel: false, read: false };
 /** Smart read wording per contract: [word for Higher, word for Lower, how it settles]. */
-const READ_WORDS: Record<string, [string, string, 'endpoint' | 'asian']> = {
+const READ_WORDS: Record<string, [string, string, 'endpoint' | 'asian' | 'runs']> = {
+  only_ups_downs: ['Only Ups', 'Only Downs', 'runs'],
   rise_fall: ['Rise', 'Fall', 'endpoint'],
   higher_lower: ['Higher', 'Lower', 'endpoint'],
   asians: ['Asian Up', 'Asian Down', 'asian'],
@@ -396,7 +397,7 @@ export default function Chart() {
   const words = READ_WORDS[tt.id];
   const readSetup = useMemo(() => {
     if (!studies.read) return null;
-    if (!words) return { error: `Smart read covers Rise/Fall, Higher/Lower, Asians, Turbos, Multipliers and Vanillas; ${tt.label} has no direction to call.`, label: '' } as const;
+    if (!words) return { error: `Smart read covers Rise/Fall, Higher/Lower, Asians, Only Ups/Downs, Turbos, Multipliers and Vanillas; ${tt.label} has no direction to call.`, label: '' } as const;
     if (!tt.duration) {
       return gran === 0
         ? ({ useTicks: true, ahead: 10, label: '10 ticks' } as const)
@@ -594,7 +595,7 @@ export default function Chart() {
                   Watch: {read.watch.kind} {fmtP(read.watch.price)} ({read.watch.kind === 'support' ? 'S' : 'R'}{read.watch.touches}) is {fmtP(read.watch.distance)} away
                 </div>
               )}
-              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? `Strength ${Math.abs(read.score)} of 5.` : 'The checks disagree, so it makes no call.'}{words?.[2] === 'asian' ? ' Asians: scored on the last tick against the average of the contract’s ticks.' : ''} Follows the duration in the trade panel.</div>
+              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? `Strength ${Math.abs(read.score)} of 5.` : 'The checks disagree, so it makes no call.'}{words?.[2] === 'asian' ? ' Asians: scored on the last tick against the average of the contract’s ticks.' : words?.[2] === 'runs' ? ' Only Ups/Downs: scored as right only when every tick goes the called way, so expect a low rate; compare it with break-even, not 50%.' : ''} Follows the duration in the trade panel.</div>
               <div className="smart-read__muted">Scored on the last {read.points} {readSetup && 'useTicks' in readSetup && readSetup.useTicks ? 'ticks' : 'candles'}: right {read.right} of {read.calls} calls. It re-reads on every price update. {breakEven ? `At today's payout you need ${(breakEven * 100).toFixed(1)}% to break even.` : 'After Deriv\'s payout you need more than 50% to make money.'} A random market gives no guaranteed edge.</div>
             </div>
           )}

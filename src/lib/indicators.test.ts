@@ -83,5 +83,12 @@ describe('scoreSmartRead', () => {
     expect(e.right / e.calls).toBeGreaterThan(0.9);
     const a = scoreSmartRead(h, l, c, 5, 100, 'asian');
     expect(a.right / a.calls).toBeGreaterThan(0.9);
+    // Zig-zag climb: never 3 rises in a row, so Only Ups never wins; a clean climb always does.
+    const zz = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2 + (i % 2 ? 0.3 : -0.3));
+    expect(scoreSmartRead(zz.map((x) => x + 0.5), zz.map((x) => x - 0.5), zz, 3, 100, 'runs').right).toBe(0);
+    const clean = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2);
+    const r = scoreSmartRead(clean.map((x) => x + 0.3), clean.map((x) => x - 0.3), clean, 3, 100, 'runs');
+    expect(r.calls).toBeGreaterThan(50);
+    expect(r.right).toBe(r.calls);
   });
 });

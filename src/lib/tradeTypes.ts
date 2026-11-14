@@ -64,6 +64,14 @@ export const TRADE_TYPES: TradeTypeDef[] = [
     blurb: 'Predict whether the last tick will finish above or below the average of all ticks in the contract (5–10 ticks).',
   },
   {
+    id: 'only_ups_downs', label: 'Only Ups/Only Downs', group: 'Directional', duration: true, barrier: 'none',
+    sides: [
+      { key: 'ups', label: 'Only Ups', contractType: 'RUNHIGH', tone: 'up' },
+      { key: 'downs', label: 'Only Downs', contractType: 'RUNLOW', tone: 'down' },
+    ],
+    blurb: 'Win if every tick in the contract (2–5 ticks) is higher than the one before (Only Ups) or lower (Only Downs).',
+  },
+  {
     id: 'accumulator', label: 'Accumulators', group: 'Growth based', hot: true, duration: false, barrier: 'none',
     growthRate: true, takeProfit: true, sellable: true,
     sides: [{ key: 'buy', label: 'Buy', contractType: 'ACCU', tone: 'up' }],
@@ -126,6 +134,7 @@ const ALIASES: Record<string, string> = {
   accumulators: 'accumulator', multipliers: 'multiplier', rise_fall_equal: 'rise_fall', high_low: 'higher_lower',
   touch_no_touch: 'touch', match_diff: 'matches_differs', over_under: 'over_under', even_odd: 'even_odd',
   turbos_long: 'turbos', asian: 'asians', asian_up: 'asians', asianu: 'asians', vanilla: 'vanillas', vanillalongcall: 'vanillas',
+  runs: 'only_ups_downs', only_ups: 'only_ups_downs', only_downs: 'only_ups_downs', runhigh: 'only_ups_downs', runlow: 'only_ups_downs',
 };
 export function resolveTradeTypeId(id: string | null | undefined): string {
   const k = String(id || '').toLowerCase();
