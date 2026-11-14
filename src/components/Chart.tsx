@@ -7,13 +7,12 @@ import { useApp } from '../store';
 import { useTradeType } from '../hooks';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
+import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
 import { bollinger, describeTrend, ema, rsi, sma, smartRead, supportResistance, trendChannel } from '../lib/indicators';
 
 /** Indicators and smart (automatic) drawings, toggled from the chart toolbar. */
 type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean; read: boolean };
 const NO_STUDIES: Studies = { sma: false, ema: false, bb: false, rsi: false, sr: false, channel: false, read: false };
-/** The smart read looks this many candles ahead (3 × 1 min = the next 3 minutes). */
-const READ_AHEAD = 3;
 type Drawing = { type: 'h'; price: number } | { type: 't'; a: { time: number; price: number }; b: { time: number; price: number } };
 
 function cssVar(name: string) {
@@ -378,32 +377,65 @@ export default function Chart() {
     if (studies.rsi && rs) rs.setData(toData(rsi(closes, 14)));
   }, [studies, ticks, bars, kind, gran, theme]);
 
-  // Smart read: Higher / Lower for the next READ_AHEAD candles, from closed candles only, so
-  // the call holds for the whole candle. Recomputed when a new candle opens, and scored on
-  // every past candle in view so the track record is always on screen next to the call.
-  const lastBarTime = bars.length ? bars[bars.length - 1].time : 0;
+  // Smart read, dynamic: it looks ahead by the duration set in the trade panel (5 ticks ->
+  // the next 5 ticks; 3 minutes on a 1-minute chart -> the next 3 candles), re-reads on every
+  // price update, and keeps a running score over the last SCORE_WINDOW points in view.
+  const dur = useApp((s) => s.params.duration);
+  const durUnit = useApp((s) => s.params.durationUnit);
   const [readOpen, setReadOpen] = useState(false);
-  const read = useMemo(() => {
-    if (!studies.read || gran === 0 || bars.length < 70) return null;
-    const closed = bars.slice(0, -1);
-    const h = closed.map((b) => b.high);
-    const l = closed.map((b) => b.low);
-    const c = closed.map((b) => b.close);
-    const now = smartRead(h, l, c, supportResistance(h, l, c[c.length - 1]), READ_AHEAD);
+  const readSetup = useMemo(() => {
+    if (!studies.read) return null;
+    if (durUnit === 't') return { useTicks: true, ahead: Math.max(1, dur), label: `${dur} tick${dur === 1 ? '' : 's'}` } as const;
+    const secs = dur * (UNIT_SECONDS[durUnit] || 0);
+    const label = formatDur(dur, durUnit);
+    if (gran === 0) return { error: `For a ${label} trade, pick a candle interval (1 min fits most).`, label } as const;
+    const ahead = Math.round(secs / gran);
+    if (ahead < 1) return { error: `${label} is shorter than one candle; pick a smaller interval.`, label } as const;
+    if (ahead > 60) return { error: `${label} is ${ahead} candles ahead; pick a bigger interval.`, label } as const;
+    return { useTicks: false, ahead, label } as const;
+  }, [studies.read, dur, durUnit, gran]);
+
+  const series = useMemo(() => {
+    if (!readSetup || 'error' in readSetup) return null;
+    if (readSetup.useTicks) {
+      const q = ticks.map((t) => t.quote);
+      return { h: q, l: q, c: q };
+    }
+    return { h: bars.map((b) => b.high), l: bars.map((b) => b.low), c: bars.map((b) => b.close) };
+  }, [readSetup, ticks, bars]);
+
+  // The call itself: every update, including the live (unfinished) candle.
+  const readNow = useMemo(() => {
+    if (!series || !readSetup || 'error' in readSetup || series.c.length < 70) return null;
+    const { h, l, c } = series;
+    return smartRead(h, l, c, supportResistance(h, l, c[c.length - 1]), readSetup.ahead);
+  }, [series, readSetup]);
+
+  // The score: each past point is read with only what came before it and checked
+  // `ahead` points later. Refreshed every 10 ticks or on each new candle.
+  const SCORE_WINDOW = 400;
+  const lastTickTime = ticks[ticks.length - 1]?.time ?? 0;
+  const scoreKey = readSetup && 'useTicks' in readSetup && readSetup.useTicks ? Math.floor(lastTickTime / 10) : bars[bars.length - 1]?.time ?? 0;
+  const readScore = useMemo(() => {
+    if (!series || !readSetup || 'error' in readSetup) return null;
+    const { h, l, c } = series;
+    const ahead = readSetup.ahead;
     let calls = 0;
     let right = 0;
-    for (let i = 60; i + READ_AHEAD < c.length; i++) {
-      const r = smartRead(h.slice(0, i), l.slice(0, i), c.slice(0, i), [], READ_AHEAD);
+    const start = Math.max(60, c.length - SCORE_WINDOW - ahead);
+    for (let i = start; i + ahead <= c.length - 1; i++) {
+      const r = smartRead(h.slice(0, i), l.slice(0, i), c.slice(0, i), [], ahead);
       if (!r?.lean) continue;
       const entry = c[i - 1];
-      const exit = c[i - 1 + READ_AHEAD];
+      const exit = c[i - 1 + ahead];
       calls++;
       if (r.lean === 'Higher' ? exit > entry : exit < entry) right++;
     }
-    return now ? { ...now, calls, right, candles: c.length } : null;
+    return { calls, right, points: c.length - start };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studies.read, gran, lastBarTime, symbol]);
-  const aheadLabel = gran >= 60 ? `${(READ_AHEAD * gran) / 60} min` : `${READ_AHEAD * gran} s`;
+  }, [scoreKey, readSetup, symbol]);
+  const read = readNow && readScore ? { ...readNow, ...readScore } : null;
+  const aheadLabel = readSetup?.label ?? '';
   const fmtP = (x: number) => x.toFixed(Math.max(2, decimals));
 
   // User drawings: only rebuilt when they (or the series) change, not on every tick.
@@ -531,14 +563,14 @@ export default function Chart() {
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
       {trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
-      {studies.read && gran === 0 && <div className="smart-read"><span className="smart-read__muted">Smart read needs candles: pick 1 min</span></div>}
+      {readSetup && 'error' in readSetup && <div className={`smart-read${trendLabel ? ' below-badge' : ''}`}><span className="smart-read__head smart-read__muted">{readSetup.error}</span></div>}
       {read && (
         <div className={`smart-read ${read.lean === 'Higher' ? 'up' : read.lean === 'Lower' ? 'down' : ''}${trendLabel ? ' below-badge' : ''}`}>
           <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen}>
             <span className="smart-read__label">Next {aheadLabel}</span>
             <strong>{read.lean ?? 'No call'}</strong>
             {read.calls > 0 && (
-              <span className="smart-read__muted num" title={`Scored on the last ${read.candles} candles: called ${read.calls} times, right ${read.right}`}>
+              <span className="smart-read__muted num" title={`Scored on the last ${read.points} points: called ${read.calls} times, right ${read.right}`}>
                 right {((read.right / read.calls) * 100).toFixed(0)}% of {read.calls}
               </span>
             )}
@@ -552,8 +584,8 @@ export default function Chart() {
                   Watch: {read.watch.kind} {fmtP(read.watch.price)} ({read.watch.kind === 'support' ? 'S' : 'R'}{read.watch.touches}) is {fmtP(read.watch.distance)} away
                 </div>
               )}
-              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? 'Enter at the start of a candle; the call holds until the next one.' : 'The checks disagree, so it makes no call.'}</div>
-              <div className="smart-read__muted">Scored on the last {read.candles} candles: right {read.right} of {read.calls} calls. Rise/Fall pays about 1.8×, so it needs roughly 56% to make money. A random market gives no guaranteed edge.</div>
+              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? `Strength ${Math.abs(read.score)} of 5.` : 'The checks disagree, so it makes no call.'} Follows the duration in the trade panel.</div>
+              <div className="smart-read__muted">Scored on the last {read.points} {readSetup && 'useTicks' in readSetup && readSetup.useTicks ? 'ticks' : 'candles'}: right {read.right} of {read.calls} calls. It re-reads on every price update. Rise/Fall pays about 1.8×, so it needs roughly 56% to make money. A random market gives no guaranteed edge.</div>
             </div>
           )}
         </div>
