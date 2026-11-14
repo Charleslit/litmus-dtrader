@@ -7,6 +7,12 @@ import { useApp } from '../store';
 import { useTradeType } from '../hooks';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
+import { bollinger, describeTrend, ema, rsi, sma, supportResistance, trendChannel } from '../lib/indicators';
+
+/** Indicators and smart (automatic) drawings, toggled from the chart toolbar. */
+type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean };
+const NO_STUDIES: Studies = { sma: false, ema: false, bb: false, rsi: false, sr: false, channel: false };
+type Drawing = { type: 'h'; price: number } | { type: 't'; a: { time: number; price: number }; b: { time: number; price: number } };
 
 function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -71,6 +77,19 @@ export default function Chart() {
   const hollow = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const ohlc = useRef<ISeriesApi<'Bar'> | null>(null);
   const lines = useRef<IPriceLine[]>([]);
+  const studySeries = useRef<Record<string, ISeriesApi<'Line'>>>({});
+  const studyLines = useRef<IPriceLine[]>([]);
+  const trendSeries = useRef<ISeriesApi<'Line'>[]>([]);
+  const drawLines = useRef<IPriceLine[]>([]);
+  const rsiHost = useRef<HTMLDivElement>(null);
+  const rsiChart = useRef<IChartApi | null>(null);
+  const rsiSeries = useRef<ISeriesApi<'Line'> | null>(null);
+  const pendingPoint = useRef<{ time: number; price: number } | null>(null);
+  const [studies, setStudies] = useState<Studies>(() => ({ ...NO_STUDIES, ...loadPref<Partial<Studies>>('ldt_chart_studies', {}) }));
+  const [menu, setMenu] = useState<null | 'ind' | 'draw'>(null);
+  const [drawMode, setDrawMode] = useState<null | 'h' | 't'>(null);
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [trendLabel, setTrendLabel] = useState<string | null>(null);
   const [kind, setKind] = useState<Kind>(() => loadPref('ldt_chart_kind', 'area'));
   const [interval, setIntervalSec] = useState<number>(() => loadPref('ldt_chart_iv', 0));
   const [bars, setBars] = useState<{ time: number; open: number; high: number; low: number; close: number }[]>([]);
@@ -95,6 +114,16 @@ export default function Chart() {
     kind === 'area' ? area.current : kind === 'hollow' ? hollow.current : kind === 'ohlc' ? ohlc.current : candles.current;
 
   useEffect(() => savePref('ldt_chart_kind', kind), [kind]);
+  useEffect(() => savePref('ldt_chart_studies', studies), [studies]);
+  // Drawings belong to a market.
+  useEffect(() => {
+    setDrawings(symbol ? loadPref<Drawing[]>(`ldt_draw_${symbol}`, []) : []);
+    pendingPoint.current = null;
+  }, [symbol]);
+  const saveDrawings = (next: Drawing[]) => {
+    setDrawings(next);
+    if (symbol) savePref(`ldt_draw_${symbol}`, next);
+  };
   useEffect(() => savePref('ldt_chart_iv', interval), [interval]);
 
   // create / theme
@@ -131,6 +160,10 @@ export default function Chart() {
       candles.current = null;
       hollow.current = null;
       ohlc.current = null;
+      studySeries.current = {};
+      studyLines.current = [];
+      trendSeries.current = [];
+      drawLines.current = [];
       lines.current = [];
     };
   }, [theme]);
@@ -262,6 +295,191 @@ export default function Chart() {
     series.setMarkers(markers.filter((m) => (m.time as number) >= first));
   }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind]);
 
+  // ── Indicators, smart drawings and user drawings ────────────────────────
+  useEffect(() => {
+    const c = chart.current;
+    const main = activeSeries();
+    if (!c || !main) return;
+    const pts =
+      gran === 0 && kind === 'area'
+        ? ticks.map((t) => ({ time: t.time, close: t.quote, high: t.quote, low: t.quote }))
+        : bars.map((b) => ({ time: b.time, close: b.close, high: b.high, low: b.low }));
+    const times = pts.map((p) => p.time as UTCTimestamp);
+    const closes = pts.map((p) => p.close);
+    // Whitespace for undefined values keeps every series on the same points.
+    const toData = (vals: (number | null)[]) => vals.map((v, i) => (v == null ? { time: times[i] } : { time: times[i], value: v }));
+    const line = (key: string, color: string, width: 1 | 2 = 1, style = LineStyle.Solid) => {
+      let srs = studySeries.current[key];
+      if (!srs) {
+        srs = c.addLineSeries({ color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        studySeries.current[key] = srs;
+      }
+      return srs;
+    };
+    const clear = (...keys: string[]) => keys.forEach((k) => studySeries.current[k]?.setData([]));
+
+    if (studies.sma) line('sma', cssVar('--accent') || '#3b82f6', 2).setData(toData(sma(closes, 20)));
+    else clear('sma');
+    if (studies.ema) line('ema', '#f59e0b', 2).setData(toData(ema(closes, 50)));
+    else clear('ema');
+    if (studies.bb) {
+      const b = bollinger(closes, 20, 2);
+      line('bbU', '#a855f7', 1, LineStyle.Dashed).setData(toData(b.upper));
+      line('bbM', '#a855f7', 1, LineStyle.Dotted).setData(toData(b.mid));
+      line('bbL', '#a855f7', 1, LineStyle.Dashed).setData(toData(b.lower));
+    } else clear('bbU', 'bbM', 'bbL');
+
+    if (studies.channel) {
+      const ch = trendChannel(closes, Math.min(120, closes.length));
+      if (ch) {
+        const t0 = times[ch.from];
+        const t1 = times[ch.to];
+        const col = cssVar('--text-3');
+        line('chM', col, 1, LineStyle.Dashed).setData([{ time: t0, value: ch.start }, { time: t1, value: ch.end }]);
+        line('chU', col, 1).setData([{ time: t0, value: ch.start + ch.band }, { time: t1, value: ch.end + ch.band }]);
+        line('chL', col, 1).setData([{ time: t0, value: ch.start - ch.band }, { time: t1, value: ch.end - ch.band }]);
+        setTrendLabel(describeTrend(ch, closes[closes.length - 1]));
+      }
+    } else {
+      clear('chM', 'chU', 'chL');
+      setTrendLabel(null);
+    }
+
+    // Price lines: smart support/resistance + the user's horizontal lines.
+    studyLines.current.forEach((l) => {
+      for (const srs of [area.current, candles.current, hollow.current, ohlc.current]) {
+        try {
+          srs?.removePriceLine(l);
+        } catch {
+          /* other series */
+        }
+      }
+    });
+    studyLines.current = [];
+    if (studies.sr && pts.length > 20) {
+      const last = closes[closes.length - 1];
+      for (const lv of supportResistance(pts.map((p) => p.high), pts.map((p) => p.low), last)) {
+        studyLines.current.push(
+          main.createPriceLine({
+            price: lv.price,
+            color: lv.kind === 'support' ? cssVar('--up') : cssVar('--down'),
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: `${lv.kind === 'support' ? 'S' : 'R'}${lv.touches}`,
+          }),
+        );
+      }
+    }
+    // RSI strip below the chart, kept in step with the main time scale.
+    const rs = rsiSeries.current;
+    if (studies.rsi && rs) rs.setData(toData(rsi(closes, 14)));
+  }, [studies, ticks, bars, kind, gran, theme]);
+
+  // User drawings: only rebuilt when they (or the series) change, not on every tick.
+  const hasData = gran === 0 ? ticks.length > 0 : bars.length > 0;
+  useEffect(() => {
+    const c = chart.current;
+    const main = activeSeries();
+    if (!c || !main) return;
+    drawLines.current.forEach((l) => {
+      for (const srs of [area.current, candles.current, hollow.current, ohlc.current]) {
+        try {
+          srs?.removePriceLine(l);
+        } catch {
+          /* other series */
+        }
+      }
+    });
+    drawLines.current = [];
+    for (const d of drawings) {
+      if (d.type === 'h') {
+        drawLines.current.push(main.createPriceLine({ price: d.price, color: cssVar('--text-2'), lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: '' }));
+      }
+    }
+    // Trend lines: one 2-point series each.
+    trendSeries.current.forEach((t) => {
+      try {
+        c.removeSeries(t);
+      } catch {
+        /* chart recreated */
+      }
+    });
+    trendSeries.current = drawings
+      .filter((d): d is Extract<Drawing, { type: 't' }> => d.type === 't')
+      .map((d) => {
+        const srs = c.addLineSeries({ color: cssVar('--text-2'), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        const [a, b] = d.a.time <= d.b.time ? [d.a, d.b] : [d.b, d.a];
+        if (a.time === b.time) b.time = a.time + 1;
+        srs.setData([{ time: a.time as UTCTimestamp, value: a.price }, { time: b.time as UTCTimestamp, value: b.price }]);
+        return srs;
+      });
+
+  }, [drawings, kind, theme, hasData]);
+
+  // RSI chart lifecycle
+  useEffect(() => {
+    if (!studies.rsi || !rsiHost.current || !chart.current) return;
+    const r = createChart(rsiHost.current, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: cssVar('--text-3'), fontFamily: cssVar('--mono'), fontSize: 10 },
+      grid: { vertLines: { visible: false }, horzLines: { color: cssVar('--line') } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.1 } },
+      timeScale: { visible: false },
+      handleScale: false,
+      handleScroll: false,
+    });
+    const srs = r.addLineSeries({ color: '#a855f7', lineWidth: 1, priceLineVisible: false, lastValueVisible: true });
+    srs.createPriceLine({ price: 70, color: cssVar('--down'), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '70' });
+    srs.createPriceLine({ price: 30, color: cssVar('--up'), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '30' });
+    rsiChart.current = r;
+    rsiSeries.current = srs;
+    const ts = chart.current.timeScale();
+    const sync = (range: any) => range && r.timeScale().setVisibleLogicalRange(range);
+    ts.subscribeVisibleLogicalRangeChange(sync);
+    // fill immediately
+    const closes = gran === 0 && kind === 'area' ? ticks.map((t) => t.quote) : bars.map((b) => b.close);
+    const times = (gran === 0 && kind === 'area' ? ticks.map((t) => t.time) : bars.map((b) => b.time)) as UTCTimestamp[];
+    srs.setData(rsi(closes, 14).map((v, i) => (v == null ? { time: times[i] } : { time: times[i], value: v })));
+    const range = ts.getVisibleLogicalRange();
+    if (range) r.timeScale().setVisibleLogicalRange(range);
+    return () => {
+      ts.unsubscribeVisibleLogicalRangeChange(sync);
+      r.remove();
+      rsiChart.current = null;
+      rsiSeries.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studies.rsi, theme, kind, gran]);
+
+  // Drawing: click on the chart to place a horizontal line, or two points for a trend line.
+  useEffect(() => {
+    const c = chart.current;
+    if (!c || !drawMode) return;
+    const onClick = (param: any) => {
+      const main = activeSeries();
+      if (!main || !param?.point || param.time == null) return;
+      const price = main.coordinateToPrice(param.point.y);
+      if (price == null) return;
+      const time = Number(param.time);
+      if (drawMode === 'h') {
+        saveDrawings([...drawings, { type: 'h', price }]);
+        setDrawMode(null);
+      } else if (!pendingPoint.current) {
+        pendingPoint.current = { time, price };
+      } else {
+        saveDrawings([...drawings, { type: 't', a: pendingPoint.current, b: { time, price } }]);
+        pendingPoint.current = null;
+        setDrawMode(null);
+      }
+    };
+    c.subscribeClick(onClick);
+    return () => c.unsubscribeClick(onClick);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawMode, drawings, kind, theme]);
+
+  const toggle = (k: keyof Studies) => setStudies((st) => ({ ...st, [k]: !st[k] }));
+
   const zoom = (f: number) => {
     const ts = chart.current?.timeScale();
     const r = ts?.getVisibleLogicalRange();
@@ -279,8 +497,16 @@ export default function Chart() {
   const empty = gran === 0 ? ticks.length === 0 : bars.length === 0;
 
   return (
-    <div className="chart-wrap" ref={wrap}>
-      <div className="chart-host" ref={host} />
+    <div className={`chart-wrap${studies.rsi ? ' has-rsi' : ''}`} ref={wrap}>
+      <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
+      {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
+      {trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
+      {drawMode && (
+        <div className="draw-hint">
+          {drawMode === 'h' ? 'Click the chart to place a horizontal line' : pendingPoint.current ? 'Click the second point' : 'Click the first point of the trend line'}
+          <button onClick={() => { setDrawMode(null); pendingPoint.current = null; }}>Cancel</button>
+        </div>
+      )}
       {empty && <div className="chart-empty">{status === 'open' ? 'Loading prices…' : 'Connecting…'}</div>}
       {showTape && tape.length > 0 && (
         <div className="digit-tape" aria-label="Last 10 digits">
@@ -299,6 +525,12 @@ export default function Chart() {
         <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen">⤢</button>
       </div>
       <div className="chart-tools">
+        <button className={`tool ${menu === 'ind' ? 'on' : ''}`} title="Indicators" aria-label="Indicators" onClick={() => setMenu(menu === 'ind' ? null : 'ind')}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 17l5-6 4 3 7-9" /><path d="M3 21h18" /></svg>
+        </button>
+        <button className={`tool ${menu === 'draw' || drawMode ? 'on' : ''}`} title="Drawing tools" aria-label="Drawing tools" onClick={() => setMenu(menu === 'draw' ? null : 'draw')}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" /><path d="M14 6l3 3" /></svg>
+        </button>
         <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Area chart" aria-label="Area chart" onClick={() => setKind('area')}><IconArea /></button>
         <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="Candles" aria-label="Candles" onClick={() => setKind('candles')}><IconCandle /></button>
         <button className={`tool ${kind === 'hollow' ? 'on' : ''}`} title="Hollow candles" aria-label="Hollow candles" onClick={() => setKind('hollow')}>
@@ -308,6 +540,25 @@ export default function Chart() {
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M8 4v15M5 8h3M8 15h3M16 6v14M13 10h3M16 17h3" /></svg>
         </button>
       </div>
+      {menu === 'ind' && (
+        <div className="chart-menu" role="menu">
+          <div className="chart-menu__title">Indicators</div>
+          {([['sma', 'Moving average (20)'], ['ema', 'EMA (50)'], ['bb', 'Bollinger bands (20, 2)'], ['rsi', 'RSI (14)']] as [keyof Studies, string][]).map(([k, l]) => (
+            <label key={k}><input type="checkbox" checked={studies[k]} onChange={() => toggle(k)} /> {l}</label>
+          ))}
+          <div className="chart-menu__title">Smart (automatic)</div>
+          <label><input type="checkbox" checked={studies.sr} onChange={() => toggle('sr')} /> Support / resistance</label>
+          <label><input type="checkbox" checked={studies.channel} onChange={() => toggle('channel')} /> Trend channel</label>
+        </div>
+      )}
+      {menu === 'draw' && (
+        <div className="chart-menu" role="menu">
+          <div className="chart-menu__title">Draw</div>
+          <button onClick={() => { setDrawMode('h'); setMenu(null); }}>Horizontal line</button>
+          <button onClick={() => { setDrawMode('t'); pendingPoint.current = null; setMenu(null); }}>Trend line</button>
+          <button disabled={!drawings.length} onClick={() => { saveDrawings([]); setMenu(null); }}>Clear drawings ({drawings.length})</button>
+        </div>
+      )}
       <div className="zoom">
         <button onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>
         <button onClick={() => { chart.current?.timeScale().resetTimeScale(); chart.current?.timeScale().scrollToRealTime(); }} aria-label="Reset view">◎</button>
