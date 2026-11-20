@@ -1,0 +1,41 @@
+# Deploy Litmus Trader to the droplet (/opt/frontends/sites/dtrader) when master changes.
+# The deploy key (secret DROPLET_DEPLOY_KEY) can only run the droplet's release tool
+# (subscriber-platform: deploy/droplet/frontends/). Undo from a terminal:
+#   ssh hubworker /opt/frontends/bin/release "rollback site dtrader"
+
+name: Deploy to droplet
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-droplet
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test --if-present
+      - run: npx vite build
+      - name: Release
+        env:
+          KEY: ${{ secrets.DROPLET_DEPLOY_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh; printf '%s\n' "$KEY" > ~/.ssh/id_ed25519; chmod 600 ~/.ssh/id_ed25519
+          echo '188.166.183.132 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM7mkC3L3tQ/rCIhDllJoC7PO79at3by6sUSMcKQBPlP' > ~/.ssh/known_hosts
+          tar czf - -C dist . | ssh deploy@188.166.183.132 "site dtrader $GITHUB_SHA"
+      - name: Check live
+        run: |
+          sleep 2; live=$(curl -fsS https://dtrader.188-166-183-132.sslip.io/version.txt | awk '/^commit/{print $2}')
+          echo "live: $live"; test "$live" = "$GITHUB_SHA"
