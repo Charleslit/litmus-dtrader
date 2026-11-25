@@ -574,9 +574,18 @@ export default function Chart() {
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
       {trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
-      {readSetup && 'error' in readSetup && <div className={`smart-read${trendLabel ? ' below-badge' : ''}`}><span className="smart-read__head smart-read__muted">{readSetup.error}</span></div>}
+      {readSetup && 'error' in readSetup && (
+        <div className={`smart-read smart-read--na${trendLabel ? ' below-badge' : ''}${readOpen ? ' open' : ''}`}>
+          {/* Tappable so phones can keep it to one line; desktop shows the whole note as before. */}
+          <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen} title={readSetup.error}>
+            <span className="smart-read__label smart-read__label--na">Smart read</span>
+            <span className="smart-read__muted smart-read__msg">{readSetup.error}</span>
+            <span className="smart-read__caret smart-read__caret--na">{readOpen ? '▴' : '▾'}</span>
+          </button>
+        </div>
+      )}
       {read && (
-        <div className={`smart-read ${read.lean === 'Higher' ? 'up' : read.lean === 'Lower' ? 'down' : ''}${trendLabel ? ' below-badge' : ''}`}>
+        <div className={`smart-read ${read.lean === 'Higher' ? 'up' : read.lean === 'Lower' ? 'down' : ''}${trendLabel ? ' below-badge' : ''}${readOpen ? ' open' : ''}`}>
           <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen}>
             <span className="smart-read__label">Next {aheadLabel}</span>
             <strong>{read.lean && words ? (read.lean === 'Higher' ? words[0] : words[1]) : 'No call'}</strong>
