@@ -537,3 +537,37 @@ input { font: inherit; color: inherit; }
 .smart-read__body { padding: 0 10px 8px; display: grid; gap: 3px; line-height: 1.4; }
 .smart-read__watch { color: var(--text); }
 .smart-read__ok { color: var(--up); }
+
+/* ------------------------------------------------------------- automate: quick setup */
+.auto-mode { flex: none; }
+.quick { display: flex; flex-direction: column; gap: 10px; }
+.quick h5 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.quick-contract { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 9px 12px; font-size: 13px; color: var(--text-2); }
+.quick-contract b { color: var(--text); }
+.link-btn { color: var(--accent); font-weight: 600; font-size: 12.5px; flex: none; }
+.quick-styles { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.quick-style { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 9px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid transparent; min-width: 0; }
+.quick-style.on { background: var(--surface); border-color: var(--text); }
+.quick-style__top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.quick-style b { font-size: 13px; }
+.quick-style small { font-size: 11px; color: var(--text-3); line-height: 1.35; }
+.risk { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+.risk--low { color: var(--up); }
+.risk--medium { color: var(--warn); }
+.risk--high { color: var(--down); }
+.hint.bad { color: var(--down); }
+
+@media (max-width: 760px) {
+  /* Automate gets the room; the chart stays visible but shorter. */
+  .app:has(.panel.is-automate) { grid-template-rows: 56px minmax(150px, 1fr) auto 56px; }
+  .panel.is-automate { max-height: 64dvh; }
+
+  /* Chart chrome on phones: a short tool row at the bottom-left instead of a tall column,
+     digit tape bottom-right, so nothing stacks on the top-left corner. */
+  .chart-tools { flex-direction: row; bottom: 30px; left: 8px; gap: 4px; }
+  .chart-tools .tool { width: 28px; height: 28px; border-radius: 8px; }
+  .chart-tools .tool:nth-child(n+5) { display: none; }
+  .digit-tape { top: auto; bottom: 30px; left: auto; right: 64px; }
+  .smart-read { top: 8px; left: 8px; max-width: calc(100% - 170px); }
+  .chart-top { top: 8px; right: 64px; }
+}

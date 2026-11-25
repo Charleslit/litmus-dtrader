@@ -64,6 +64,8 @@ interface BotState {
   log: LogRow[];
   stopMsg: string | null;
   runKey: string | null;
+  /** Config of the current/last run (Quick runs pass their own, so it can differ from cfg). */
+  runCfg: BotConfig | null;
 }
 
 const DEFAULT_CFG: BotConfig = {
@@ -102,6 +104,7 @@ export const useBot = create<BotState>(() => ({
   log: [],
   stopMsg: null,
   runKey: null,
+  runCfg: null,
 }));
 
 export function setBotCfg(patch: Partial<BotConfig>) {
@@ -117,14 +120,14 @@ export function setBotCfg(patch: Partial<BotConfig>) {
 }
 
 /** Why automation can't run with the current trade setup, if anything. */
-export function automateBlocker(tt: TradeTypeDef): string | null {
+export function automateBlocker(tt: TradeTypeDef, cfgOverride?: BotConfig): string | null {
   const st = useApp.getState();
   const p = st.params;
   if (st.automate === 'off') return 'Automate is turned off for this app.';
   if (st.automate === 'demo' && st.mode === 'authed' && !isDemoAccount(st.accountId) && st.accounts.find((a) => a.account_id === st.accountId)?.account_type !== 'demo') {
     return 'This app allows Automate on demo accounts only.';
   }
-  const bot = useBot.getState().cfg;
+  const bot = cfgOverride ?? useBot.getState().cfg;
   if (bot.source === 'platform') {
     const allowed = allowedPlatformIds(bot.platform);
     return allowed.length ? null : 'The app owner has switched off the selected platform strategies.';
@@ -266,19 +269,20 @@ export function stopBot(reason = 'Stopped') {
   abort?.abort();
 }
 
-export async function startBot() {
+/** Start a run. `cfgOverride` (Quick setup) replaces the saved Advanced config for this run only. */
+export async function startBot(cfgOverride?: BotConfig) {
   const app = useApp.getState();
   const tt = TRADE_TYPE_BY_ID[app.tradeTypeId];
   if (app.mode !== 'authed' || !app.api) {
     toast({ tone: 'info', title: 'Log in to automate', body: 'Automate places real trades on your account.' });
     return;
   }
-  const block = automateBlocker(tt);
+  const block = automateBlocker(tt, cfgOverride);
   if (block) {
     toast({ tone: 'error', title: 'Can’t run yet', body: block });
     return;
   }
-  const cfg = { ...useBot.getState().cfg };
+  const cfg = { ...(cfgOverride ?? useBot.getState().cfg) };
   cfg.strategy = { ...cfg.strategy, initialStake: app.params.stake };
   const runKey = `${app.accountId}|${app.symbol}|${tt.id}`;
   abort = new AbortController();
@@ -286,7 +290,7 @@ export async function startBot() {
   let strat = initialState(cfg.strategy);
   let side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
   const stats = emptyStats();
-  useBot.setState({ status: 'running', phase: 'Starting…', stats: { ...stats }, stake: strat.stake, side, equity: [0], log: [], stopMsg: null, runKey });
+  useBot.setState({ status: 'running', phase: 'Starting…', stats: { ...stats }, stake: strat.stake, side, equity: [0], log: [], stopMsg: null, runKey, runCfg: cfg });
   const platform = cfg.source === 'platform';
   postToHost({ type: 'BOT_STARTED', strategy: cfg.strategy.id, source: cfg.source, platform: platform ? cfg.platform : undefined, symbol: app.symbol, trade_type: tt.id });
 

@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../store';
 import { useTradeType } from '../hooks';
-import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL } from '../automate';
+import { useBot, setBotCfg, startBot, stopBot, automateBlocker, currentCandidates, CONTRACT_LABEL, type BotConfig } from '../automate';
+import { QUICK_DEFAULT, QUICK_STYLES, quickBotConfig, type QuickSetup } from '../lib/quick';
+import { formatDur } from '../lib/tradeTypes';
 import { PLATFORM_STRATEGIES, CONFIDENT_P, stakeForBalance } from '../lib/platformSignals';
 import { useScores } from '../scoreboard';
 import { measuredRate, baseRate } from '../lib/scoring';
@@ -52,7 +54,8 @@ function Equity({ data }: { data: number[] }) {
 }
 
 function LockLine() {
-  const rules = useBot((b) => b.cfg.rules);
+  // The running (or last) run's rules: a Quick run's limits differ from the saved Advanced ones.
+  const rules = useBot((b) => (b.runCfg ?? b.cfg).rules);
   const stats = useBot((b) => b.stats);
   const currency = useApp((s) => s.currency);
   if (!(rules.lockArm && rules.lockArm > 0)) return null;
@@ -257,8 +260,9 @@ function RiskPreview() {
   );
 }
 
-function ConfirmReal({ onOk, onCancel }: { onOk: () => void; onCancel: () => void }) {
-  const cfg = useBot((b) => b.cfg);
+function ConfirmReal({ onOk, onCancel, cfgFor }: { onOk: () => void; onCancel: () => void; cfgFor?: BotConfig }) {
+  const saved = useBot((b) => b.cfg);
+  const cfg = cfgFor ?? saved; // a Quick run confirms its own settings, not the saved Advanced ones
   const accountId = useApp((s) => s.accountId);
   const stake = useApp((s) => s.params.stake);
   const currency = useApp((s) => s.currency);
@@ -283,7 +287,87 @@ function ConfirmReal({ onOk, onCancel }: { onOk: () => void; onCancel: () => voi
   );
 }
 
-export default function AutomatePanel() {
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? { ...fallback, ...JSON.parse(v) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function saveJson(key: string, v: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(v));
+  } catch {
+    /* storage blocked: settings just aren't remembered */
+  }
+}
+
+/** Deriv-style one-screen setup: what to trade, style, stake, when to stop. */
+function QuickSetupView({ q, setQ, onEditContract }: { q: QuickSetup; setQ: (p: Partial<QuickSetup>) => void; onEditContract?: () => void }) {
+  const tt = useTradeType();
+  const p = useApp((s) => s.params);
+  const currency = useApp((s) => s.currency);
+  const side = tt.sides.some((s) => s.key === q.side) ? q.side : tt.sides[0].key;
+  const detail = [
+    tt.duration ? formatDur(p.duration, p.durationUnit) : 'no expiry',
+    tt.barrier === 'digit' ? `digit ${p.digit}` : '',
+    tt.barrier === 'offset' ? `barrier ${p.barrierOffset}` : '',
+  ].filter(Boolean).join(' · ');
+  return (
+    <div className="quick">
+      <h5>Trades</h5>
+      <div className="seg" role="radiogroup" aria-label="What to trade">
+        <button role="radio" aria-checked={q.trades === 'contract'} className={q.trades === 'contract' ? 'on' : ''} onClick={() => setQ({ trades: 'contract' })}>This contract</button>
+        <button role="radio" aria-checked={q.trades === 'auto'} className={q.trades === 'auto' ? 'on' : ''} onClick={() => setQ({ trades: 'auto' })}>Platform Auto</button>
+      </div>
+      {q.trades === 'contract' ? (
+        <>
+          <div className="quick-contract">
+            <span><b>{tt.label}</b> · {detail}</span>
+            {onEditContract && <button type="button" className="link-btn" onClick={onEditContract}>Change</button>}
+          </div>
+          {tt.sides.length > 1 && (
+            <div className="seg" role="radiogroup" aria-label="Side">
+              {tt.sides.map((s) => (
+                <button key={s.key} role="radio" aria-checked={side === s.key} className={side === s.key ? 'on' : ''} onClick={() => setQ({ side: s.key })}>{s.label}</button>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="hint">Each trade, picks the best platform signal on this market (Even/Odd, Rise/Fall, Asians, digits).</div>
+      )}
+
+      <h5>Style</h5>
+      <div className="quick-styles" role="radiogroup" aria-label="Style">
+        {QUICK_STYLES.map((s) => (
+          <button key={s.id} role="radio" aria-checked={q.style === s.id} className={`quick-style ${q.style === s.id ? 'on' : ''}`} onClick={() => setQ({ style: s.id })}>
+            <span className="quick-style__top">
+              <b>{s.label}</b>
+              <span className={`risk risk--${s.risk.toLowerCase()}`}>{s.risk} risk</span>
+            </span>
+            <small>{s.line}</small>
+          </button>
+        ))}
+      </div>
+
+      <StakeField label="Stake" />
+
+      <h5>Stop when</h5>
+      <div className="row">
+        <NumField label="Take profit" suffix={currency} value={q.takeProfit} onChange={(n) => setQ({ takeProfit: n })} />
+        <NumField label="Stop loss" suffix={currency} value={q.stopLoss} onChange={(n) => setQ({ stopLoss: n })} />
+      </div>
+      {q.style === 'ride_lock' && q.takeProfit > 0 && (
+        <div className="hint">Once you are up {(q.takeProfit / 2).toFixed(2)}, half of your best profit is locked in.</div>
+      )}
+      {!q.stopLoss && <div className="hint bad">No stop loss: the bot keeps trading through losses until you press Stop.</div>}
+    </div>
+  );
+}
+
+export default function AutomatePanel({ onEditContract }: { onEditContract?: () => void } = {}) {
   const tt = useTradeType();
   const cfg = useBot((b) => b.cfg);
   const status = useBot((b) => b.status);
@@ -293,10 +377,19 @@ export default function AutomatePanel() {
   const params = useApp((s) => s.params);
   const currency = useApp((s) => s.currency);
   const [confirm, setConfirm] = useState(false);
+  const [autoMode, setAutoMode] = useState<'quick' | 'advanced'>(() => loadJson('ldt_auto_mode', { m: 'quick' as 'quick' | 'advanced' }).m);
+  const [q, setQState] = useState<QuickSetup>(() => loadJson('ldt_quick', QUICK_DEFAULT));
+  useEffect(() => saveJson('ldt_auto_mode', { m: autoMode }), [autoMode]);
+  useEffect(() => saveJson('ldt_quick', q), [q]);
+  const setQ = (patch: Partial<QuickSetup>) => setQState((cur) => ({ ...cur, ...patch }));
+  const quick = autoMode === 'quick';
+  const quickSide = tt.sides.some((s) => s.key === q.side) ? q.side : tt.sides[0].key;
+  // What a Quick run will actually use (built fresh, so hidden Advanced settings never leak in).
+  const quickCfg = quick ? quickBotConfig(cfg, { ...q, side: quickSide }, params.stake) : undefined;
   const running = status !== 'idle';
   const strat = STRATEGIES.find((s) => s.id === cfg.strategy.id)!;
   const signalable = tt.sides.some((s) => tickOutcome(s.contractType, 0, 1, 2, 5, 1) !== null);
-  const blocker = automateBlocker(tt);
+  const blocker = automateBlocker(tt, quickCfg);
   const demo = isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
   const side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
   const setStrat = (p: Partial<typeof cfg.strategy>) => setBotCfg({ strategy: { ...cfg.strategy, ...p } });
@@ -314,15 +407,29 @@ export default function AutomatePanel() {
   };
 
   const run = () => {
-    if (mode !== 'authed') return void startBot();
+    if (mode !== 'authed') return void startBot(quickCfg);
     if (!demo) setConfirm(true);
-    else void startBot();
+    else void startBot(quickCfg);
   };
+  const runLabel = quick
+    ? `${QUICK_STYLES.find((s) => s.id === q.style)?.label} · ${q.trades === 'auto' ? 'Platform Auto' : tt.label}`
+    : cfg.source === 'platform'
+      ? `${cfg.platform === 'auto' ? 'Platform Auto' : PLATFORM_STRATEGIES.find((p) => p.id === cfg.platform)?.label} · ${strat.label}`
+      : strat.label;
 
   return (
     <>
       <div className="panel-scroll">
         <RunView />
+        {!running && (
+          <div className="seg auto-mode" role="tablist" aria-label="Setup">
+            <button role="tab" aria-selected={quick} className={quick ? 'on' : ''} onClick={() => setAutoMode('quick')}>Quick</button>
+            <button role="tab" aria-selected={!quick} className={!quick ? 'on' : ''} onClick={() => setAutoMode('advanced')}>Advanced</button>
+          </div>
+        )}
+        {quick ? (
+          !running && <QuickSetupView q={{ ...q, side: quickSide }} setQ={setQ} onEditContract={onEditContract} />
+        ) : (
         <fieldset className="bot-cfg" disabled={running}>
           <h5>Signal source</h5>
           <div className="seg">
@@ -433,6 +540,7 @@ export default function AutomatePanel() {
           )}
           <div className="hint">Always on: the bot stops if the connection drops, or if you change the account, market or trade type.</div>
         </fieldset>
+        )}
       </div>
       <div className="buy-area">
         {blocker && <div className="buy-err">{blocker}</div>}
@@ -446,12 +554,12 @@ export default function AutomatePanel() {
           </button>
         ) : (
           <button className="buy-btn neutral" onClick={run} disabled={!!blocker}>
-            <span className="l"><span>▶ Run</span><small>{mode === 'authed' ? (cfg.source === 'platform' ? `${cfg.platform === 'auto' ? 'Platform Auto' : PLATFORM_STRATEGIES.find((p) => p.id === cfg.platform)?.label} · ${strat.label}` : strat.label) : 'Log in to automate'}</small></span>
+            <span className="l"><span>▶ Run</span><small>{mode === 'authed' ? runLabel : 'Log in to automate'}</small></span>
             <span className="r"><small>Initial stake</small><b className="num">{params.stake.toFixed(2)} {currency}</b></span>
           </button>
         )}
       </div>
-      {confirm && <ConfirmReal onCancel={() => setConfirm(false)} onOk={() => { setConfirm(false); void startBot(); }} />}
+      {confirm && <ConfirmReal cfgFor={quickCfg} onCancel={() => setConfirm(false)} onOk={() => { setConfirm(false); void startBot(quickCfg); }} />}
     </>
   );
 }
