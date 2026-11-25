@@ -568,6 +568,29 @@ input { font: inherit; color: inherit; }
   .chart-tools .tool { width: 28px; height: 28px; border-radius: 8px; }
   .chart-tools .tool:nth-child(n+5) { display: none; }
   .digit-tape { top: auto; bottom: 30px; left: auto; right: 64px; }
-  .smart-read { top: 8px; left: 8px; max-width: calc(100% - 170px); }
+  .smart-read, .chart-wrap:has(.digit-tape) .smart-read { top: 8px; left: 8px; max-width: calc(100% - 170px); }
   .chart-top { top: 8px; right: 64px; }
+}
+
+/* Smart read "not available" note: on desktop it reads as before (label/caret hidden). */
+/* Desktop: the last-digits tape also sits top-left — put the smart read below it. */
+.chart-wrap:has(.digit-tape) .smart-read { top: 42px; }
+.chart-wrap:has(.digit-tape) .smart-read.below-badge { top: 72px; }
+.smart-read__label--na, .smart-read__caret--na { display: none; }
+.smart-read--na .smart-read__head { cursor: default; }
+
+@media (max-width: 760px) {
+  /* Phones: the smart read is one line; tap to open it full-width with the details. */
+  .smart-read .smart-read__head { flex-wrap: nowrap; white-space: nowrap; gap: 6px; padding: 5px 8px; cursor: pointer; }
+  .smart-read .smart-read__head > * { min-width: 0; }
+  .smart-read .smart-read__muted { overflow: hidden; text-overflow: ellipsis; }
+  .smart-read:not(.smart-read--na) .smart-read__label { display: none; }
+  .smart-read__label--na, .smart-read__caret--na { display: inline; flex: none; }
+  .smart-read--na:not(.open) .smart-read__msg { display: none; }
+  /* the digit tape lives at the bottom on phones, so the box stays at the top */
+  .chart-wrap:has(.digit-tape) .smart-read, .chart-wrap:has(.digit-tape) .smart-read.below-badge { top: 8px; }
+  .smart-read.open { max-width: calc(100% - 16px); z-index: 6; }
+  .smart-read.open .smart-read__head { white-space: normal; }
+  .smart-read.open .smart-read__msg { display: block; }
+  .smart-read__body { max-height: 38vh; overflow-y: auto; }
 }
