@@ -276,7 +276,7 @@ export default function TradePanel() {
   };
 
   return (
-    <aside className="panel" aria-label="Trade parameters">
+    <aside className={`panel${tab === 'automate' ? ' is-automate' : ''}`} aria-label="Trade parameters">
       <div className="panel-tabs seg" role="tablist">
         <button role="tab" aria-selected={tab === 'manual'} className={tab === 'manual' ? 'on' : ''} onClick={() => pick('manual')}>Manual</button>
         {!automateOff && <button role="tab" aria-selected={tab === 'automate'} className={tab === 'automate' ? 'on' : ''} onClick={() => pick('automate')}>
@@ -284,7 +284,7 @@ export default function TradePanel() {
         </button>}
       </div>
       {tab === 'automate' && !automateOff ? (
-        <AutomatePanel />
+        <AutomatePanel onEditContract={() => pick('manual')} />
       ) : (
         <>
           <div className="panel-scroll">
