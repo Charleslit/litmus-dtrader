@@ -278,6 +278,20 @@ export function watchContract(api: DerivWs, contractId: number) {
         payout: Number(p.payout || 0),
         buy_transaction_id: p.transaction_ids?.buy,
         sell_transaction_id: p.transaction_ids?.sell,
+        // The host replaces its row with this message: send the whole contract, not just the result.
+        buy_price: Number(p.buy_price),
+        sell_price: p.sell_price != null ? Number(p.sell_price) : undefined,
+        contract_type: p.contract_type,
+        underlying: p.underlying_symbol || p.underlying,
+        display_name: p.display_name,
+        currency: cur,
+        date_start: p.date_start,
+        entry_tick_display_value: p.entry_tick_display_value ?? p.entry_spot_display_value ?? (p.entry_tick ?? p.entry_spot)?.toString(),
+        entry_tick_time: p.entry_tick_time ?? p.entry_spot_time,
+        exit_tick_display_value: p.exit_tick_display_value ?? p.exit_spot_display_value ?? (p.exit_tick ?? p.exit_spot)?.toString(),
+        exit_tick_time: p.exit_tick_time ?? p.exit_spot_time,
+        shortcode: p.shortcode,
+        longcode: p.longcode,
       });
       window.setTimeout(() => {
         stop();
