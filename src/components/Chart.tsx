@@ -4,7 +4,7 @@ import {
   type IChartApi, type ISeriesApi, type IPriceLine, type UTCTimestamp, type SeriesMarker, type Time,
 } from 'lightweight-charts';
 import { useApp } from '../store';
-import { useTradeType } from '../hooks';
+import { useIsMobile, useTradeType } from '../hooks';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
@@ -97,6 +97,8 @@ export default function Chart() {
   const rsiChart = useRef<IChartApi | null>(null);
   const rsiSeries = useRef<ISeriesApi<'Line'> | null>(null);
   const pendingPoint = useRef<{ time: number; price: number } | null>(null);
+  // Phones: S/R levels stay as lines but drop their axis tags, which stack over the live price.
+  const phone = useIsMobile();
   const [studies, setStudies] = useState<Studies>(() => ({ ...NO_STUDIES, ...loadPref<Partial<Studies>>('ldt_chart_studies', {}) }));
   const [menu, setMenu] = useState<null | 'ind' | 'draw'>(null);
   const [drawMode, setDrawMode] = useState<null | 'h' | 't'>(null);
@@ -377,8 +379,8 @@ export default function Chart() {
             color: lv.kind === 'support' ? cssVar('--up') : cssVar('--down'),
             lineWidth: 1,
             lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `${lv.kind === 'support' ? 'S' : 'R'}${lv.touches}`,
+            axisLabelVisible: !phone,
+            title: phone ? '' : `${lv.kind === 'support' ? 'S' : 'R'}${lv.touches}`,
           }),
         );
       }
@@ -386,7 +388,7 @@ export default function Chart() {
     // RSI strip below the chart, kept in step with the main time scale.
     const rs = rsiSeries.current;
     if (studies.rsi && rs) rs.setData(toData(rsi(closes, 14)));
-  }, [studies, ticks, bars, kind, gran, theme]);
+  }, [studies, ticks, bars, kind, gran, theme, phone]);
 
   // Smart read, dynamic: it looks ahead by the duration set in the trade panel (5 ticks ->
   // the next 5 ticks; 3 minutes on a 1-minute chart -> the next 3 candles), re-reads on every
