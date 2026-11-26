@@ -50,7 +50,9 @@ describe('owner simulation bridge (trader side)', () => {
     vi.advanceTimersByTime(5000); // 5 ticks on a 1s index
     expect(useApp.getState().contracts[20000000010]).toMatchObject({ status: 'won', profit: 1.6, is_sold: 1 });
     expect(sent.some((m) => m.type === 'newdtrader:sim-settle' && m.contract_id === 20000000010)).toBe(true);
-    expect(sent.some((m) => m.type === 'CONTRACT_UPDATE' && m.profit === 1.6)).toBe(true);
+    const upd = sent.find((m) => m.type === 'CONTRACT_UPDATE');
+    // The host replaces its row with this message, so it must carry the whole contract.
+    expect(upd).toMatchObject({ profit: 1.6, buy_price: 2, sell_price: 3.6, contract_type: 'PUT', underlying: '1HZ100V', entry_tick_display_value: '100' });
     vi.useRealTimers();
   });
 

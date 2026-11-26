@@ -173,12 +173,13 @@ export async function simBuy({ req, stake, payout, askPrice }: SimBuyInput) {
   window.setTimeout(() => {
     const s = useApp.getState();
     const end = Math.floor(Date.now() / 1000);
+    const exitSpot = s.ticks.at(-1)?.quote;
     upsertContract({
       contract_id: contractId,
       status: won ? 'won' : 'lost',
       profit,
       is_sold: 1,
-      exit_tick: s.ticks.at(-1)?.quote,
+      exit_tick: exitSpot,
       exit_tick_time: end,
       transaction_ids: { buy: contractId, sell: contractId + 1 },
     });
@@ -196,6 +197,18 @@ export async function simBuy({ req, stake, payout, askPrice }: SimBuyInput) {
       payout: won ? winPayout : 0,
       buy_transaction_id: contractId,
       sell_transaction_id: contractId + 1,
+      // The host replaces its row with this message: send the whole contract, not just the result.
+      buy_price: stake,
+      sell_price: won ? winPayout : 0,
+      contract_type: contractType,
+      underlying: symbol,
+      display_name: st.symbols.find((x) => x.underlying_symbol === symbol)?.underlying_symbol_name || symbol,
+      currency: s.currency,
+      date_start: now,
+      entry_tick_display_value: spot != null ? String(spot) : undefined,
+      entry_tick_time: now,
+      exit_tick_display_value: exitSpot != null ? String(exitSpot) : undefined,
+      exit_tick_time: end,
     });
   }, ms);
 
