@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp, setParams } from '../store';
-import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards } from '../hooks';
+import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards, useIsMobile } from '../hooks';
 import { durationLimits, formatDur, UNIT_SECONDS, type DurUnit } from '../lib/tradeTypes';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { IconInfo } from './Icons';
@@ -24,8 +24,9 @@ export function DurationField() {
     { u: 's', label: 'Seconds', ok: !!lim.time && lim.time.min < 60 },
     { u: 'm', label: 'Minutes', ok: !!lim.time },
     { u: 'h', label: 'Hours', ok: !!lim.time && lim.time.max >= 3600 },
+    { u: 'd', label: 'Days', ok: !!lim.time && lim.time.max >= 86400 },
   ];
-  const quick: Record<DurUnit, number[]> = { t: [1, 2, 3, 5, 7, 10], s: [15, 20, 30, 45], m: [1, 2, 3, 5, 10, 15], h: [1, 2, 4, 8], d: [1] };
+  const quick: Record<DurUnit, number[]> = { t: [1, 2, 3, 5, 7, 10], s: [15, 20, 30, 45], m: [1, 2, 3, 5, 10, 15], h: [1, 2, 4, 8], d: [1, 2, 3, 5, 7, 14] };
   const valid = (n: number, u: DurUnit) => {
     if (u === 't') return !!lim.ticks && n >= lim.ticks.min && n <= lim.ticks.max;
     const secs = n * UNIT_SECONDS[u];
@@ -262,6 +263,7 @@ export default function TradePanel() {
   });
   const botRunning = useBot((b) => b.status !== 'idle');
   const automateOff = useApp((s) => s.automate === 'off');
+  const phone = useIsMobile();
   const { buy, nonce } = useBuy();
   useProposals(nonce);
   useParamGuards();
@@ -297,7 +299,7 @@ export default function TradePanel() {
             {notOffered && <div className="banner">{tt.label} is not offered on this market. Pick another market or trade type.</div>}
             {!marketOpen && <div className="banner">This market is closed right now.</div>}
             {botRunning && <div className="banner info">Automate is running — manual buys still work but share the same account.</div>}
-            <ContractFields />
+            {phone ? <PhoneContractFields /> : <ContractFields />}
           </div>
           <BuyArea buy={buy} />
         </>
@@ -348,6 +350,104 @@ export function ContractFields({ stakeLabel }: { stakeLabel?: string }) {
             <div className="kv"><span>Stop out</span><b className="num">{money(-p.stake, currency)}</b></div>
           </div>
         )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- phone: summary cards + bottom sheets
+type SheetId = 'barrier' | 'stake' | 'growth' | 'mult' | 'risk';
+
+/**
+ * Phones: one row of small summary cards (Duration · Stake · Growth · TP/SL …) instead of the
+ * full form, so the chart keeps its room. Tapping a card opens that setting in a bottom sheet.
+ * The digit grid stays inline: its live stats are what a digit trader reads before buying.
+ */
+function PhoneContractFields() {
+  const tt = useTradeType();
+  const rows = useContractRows(tt);
+  const p = useApp((s) => s.params);
+  const proposals = useApp((s) => s.proposals);
+  const currency = useApp((s) => s.currency);
+  const [sheet, setSheet] = useState<SheetId | null>(null);
+  const growth: number[] = rows[0]?.growth_rate_range || [];
+  const mults: number[] = rows[0]?.multiplier_range || [];
+  const accu = proposals.buy?.details;
+  const ppp = tt.barrier === 'payout_per_point' && (rows[0]?.payout_choices?.length ?? 0) > 0;
+  const hasBarrier = tt.barrier === 'offset' || tt.barrier === 'choices' || ppp;
+  const hasRisk = tt.takeProfit || tt.stopLoss;
+  const stakeErr = Object.values(proposals).some((x) => x.validation?.stake && (p.stake < Number(x.validation.stake.min) || p.stake > Number(x.validation.stake.max)));
+
+  const card = (id: SheetId, label: string, value: string, err = false) => (
+    <button key={id} className={`pcard ${err ? 'err' : ''}`} onClick={() => setSheet(id)} aria-haspopup="dialog">
+      <span className="lbl">{label}</span>
+      <span className="val num">{value}</span>
+    </button>
+  );
+  const barrierLabel = tt.id === 'vanillas' ? 'Strike' : ppp ? 'Per point' : 'Barrier';
+  const barrierValue = tt.barrier === 'offset' ? p.barrierOffset || 'Set' : tt.barrier === 'choices' ? p.barrierChoice || 'Set' : String(p.payoutPerPoint);
+  const riskValue = [tt.takeProfit ? `TP ${p.tpOn ? p.tp : 'off'}` : '', tt.stopLoss ? `SL ${p.slOn ? p.sl : 'off'}` : ''].filter(Boolean).join(' · ');
+  const titles: Record<SheetId, string> = { barrier: barrierLabel, stake: 'Stake', growth: 'Growth rate', mult: 'Multiplier', risk: 'Risk management' };
+
+  return (
+    <>
+      {tt.barrier === 'digit' && <DigitField />}
+      <div className="pcards">
+        {tt.duration && <DurationField />}
+        {hasBarrier && card('barrier', barrierLabel, barrierValue)}
+        {card('stake', 'Stake', `${p.stake} ${currency}`, stakeErr)}
+        {tt.growthRate && growth.length > 0 && card('growth', 'Growth', `${Math.round(p.growthRate * 100)}%`)}
+        {tt.multiplier && mults.length > 0 && card('mult', 'Multiplier', `x${p.multiplier}`)}
+        {hasRisk && card('risk', tt.takeProfit && tt.stopLoss ? 'TP / SL' : tt.takeProfit ? 'Take profit' : 'Stop loss', riskValue)}
+        {tt.allowEquals && (
+          <button className={`pcard ${p.allowEquals ? 'on' : ''}`} role="switch" aria-checked={p.allowEquals}
+            onClick={() => setParams({ allowEquals: !p.allowEquals })}>
+            <span className="lbl">Equals</span>
+            <span className="val">{p.allowEquals ? 'Allowed' : 'Off'}</span>
+          </button>
+        )}
+      </div>
+      {sheet && createPortal(
+        <>
+          <div className="scrim sheet-scrim" onClick={() => setSheet(null)} />
+          <div className="sheet" role="dialog" aria-label={titles[sheet]}>
+            <div className="sheet-head">
+              <b>{titles[sheet]}</b>
+              <button className="sheet-done" onClick={() => setSheet(null)}>Done</button>
+            </div>
+            <div className="sheet-body">
+              {sheet === 'barrier' && (tt.barrier === 'offset' ? <OffsetBarrierField /> : tt.barrier === 'choices' ? <ChoiceBarrierField /> : (
+                <RangeChips label={`Payout per point (${currency})`} values={rows[0].payout_choices} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
+              ))}
+              {sheet === 'stake' && <StakeField />}
+              {sheet === 'growth' && (
+                <>
+                  <RangeChips label="Growth rate" values={growth} value={p.growthRate} fmt={(n) => `${Math.round(n * 100)}%`} onPick={(n) => setParams({ growthRate: n })} />
+                  {accu && (
+                    <div className="info-card">
+                      <div className="kv"><span>Max payout</span><b className="num">{money(Number(accu.maximum_payout), currency)}</b></div>
+                      <div className="kv"><span>Max duration</span><b className="num">{accu.maximum_ticks} ticks</b></div>
+                      <div className="kv"><span>Range</span><b className="num">±{accu.tick_size_barrier_percentage}</b></div>
+                    </div>
+                  )}
+                </>
+              )}
+              {sheet === 'mult' && (
+                <>
+                  <RangeChips label="Multiplier" values={mults} value={p.multiplier} fmt={(n) => `x${n}`} onPick={(n) => setParams({ multiplier: n })} />
+                  {proposals.up?.commission != null && (
+                    <div className="info-card">
+                      <div className="kv"><span>Commission</span><b className="num">{money(proposals.up.commission, currency)}</b></div>
+                      <div className="kv"><span>Stop out</span><b className="num">{money(-p.stake, currency)}</b></div>
+                    </div>
+                  )}
+                </>
+              )}
+              {sheet === 'risk' && <RiskFields />}
+            </div>
+          </div>
+        </>,
+        document.body,
+      )}
     </>
   );
 }
