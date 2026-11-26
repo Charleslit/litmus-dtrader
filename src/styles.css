@@ -372,6 +372,7 @@ input { font: inherit; color: inherit; }
   .buy-btn .r { white-space: nowrap; }
   .buy-btn .r b { font-size: 13px; }
   .status-pill .txt { display: none; }
+  .acct--embedded .acct-btn .b, .acct--embedded .acct-btn .id { display: none; }
   .bottom-nav { grid-area: nav; display: flex; justify-content: space-around; align-items: center; border-top: 1px solid var(--line); background: var(--surface); margin: 0 -8px; }
   .bottom-nav .rail-btn { width: auto; flex: 1; }
   .picker { left: 0; top: 0; width: 100vw; height: 100dvh; border-radius: 0; grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
