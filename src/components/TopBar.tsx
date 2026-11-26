@@ -140,7 +140,8 @@ export function AccountArea() {
     );
   }
   return (
-    <div className="acct">
+    // Embedded: the host page already shows the balance, so phones keep only the Real/Demo tag.
+    <div className={`acct ${embedded ? 'acct--embedded' : ''}`}>
       <span className="status-pill" title={status}><span className={`dot ${status}`} /></span>
       <button className="acct-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className={`t ${demo ? 'demo' : 'real'}`}>{demo ? 'Demo' : 'Real'} <span className="id num">· {accountId}</span> <IconChevron up={open} /></span>

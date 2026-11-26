@@ -5,6 +5,8 @@ import { MARKET_TABS, submarketLabel, symbolBadge, isOneSecond, type ActiveSymbo
 import { useOfferedTypes } from '../hooks';
 import { IconSearch } from './Icons';
 
+const PHONE = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
+
 const FAV_KEY = 'ldt_favs';
 function loadFavs(): string[] {
   try {
@@ -142,8 +144,10 @@ export default function MarketPicker() {
           <div className="mk-head">
             <label className="search">
               <IconSearch />
-              <input autoFocus placeholder="Search markets" value={q} onChange={(e) => setQ(e.target.value)} />
+              {/* No autofocus on phones: it pops the keyboard over half the list. */}
+              <input autoFocus={!PHONE()} placeholder="Search markets" value={q} onChange={(e) => setQ(e.target.value)} />
             </label>
+            <button className="picker-close" aria-label="Close" onClick={close}>×</button>
             {!q && (
               <div className="tabs">
                 <button className={`tab ${tab === 'favs' ? 'on' : ''}`} onClick={() => setTab('favs')}>★ {favs.length}</button>
