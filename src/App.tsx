@@ -58,23 +58,20 @@ function NavButtons() {
 export default function App() {
   const panel = useApp((s) => s.panel);
   const pickerOpen = useApp((s) => s.pickerOpen);
+  const chartMax = useApp((s) => s.chartMax);
   useMarketData();
 
   return (
-    <div className="app">
+    <div className={`app${chartMax && panel === 'trade' ? ' chart-max' : ''}${panel === 'reports' ? ' on-reports' : ''}`}>
       <nav className="rail" aria-label="Main">
         <div className="logo" aria-label="Litmus Trader">LT</div>
         <NavButtons />
       </nav>
       <TopBar />
-      {panel === 'reports' ? (
-        <Reports />
-      ) : (
-        <>
-          <Chart />
-          {panel === 'trade' ? <TradePanel /> : <Positions />}
-        </>
-      )}
+      {/* The chart stays mounted under Reports (hidden by CSS) so it keeps its data, zoom and
+          indicator panes instead of reloading when you come back. */}
+      <Chart />
+      {panel === 'reports' ? <Reports /> : panel === 'trade' ? <TradePanel /> : <Positions />}
       <nav className="bottom-nav" aria-label="Main">
         <NavButtons />
       </nav>

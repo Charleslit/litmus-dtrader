@@ -109,6 +109,8 @@ export interface AppState {
 
   theme: 'light' | 'dark';
   panel: 'trade' | 'positions' | 'reports';
+  /** Phones: chart takes the screen, settings + Buy stay (Deriv's maximize). */
+  chartMax: boolean;
   pickerOpen: boolean;
 }
 
@@ -172,6 +174,7 @@ export const useApp = create<AppState>(() => ({
 
   theme: initialTheme(),
   panel: 'trade',
+  chartMax: false,
   pickerOpen: false,
 }));
 

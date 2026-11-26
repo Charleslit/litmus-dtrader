@@ -116,6 +116,7 @@ export default function Chart() {
   const api = useApp((s) => s.api);
   const status = useApp((s) => s.status);
   const tt = useTradeType();
+  const panelIsTrade = useApp((s) => s.panel === 'trade');
   const decimals = pipDecimals(pip);
   // Tick data can't be drawn as bars: 1 tick is greyed out for those kinds, and an old
   // saved "1 tick" falls back to 1-minute bars (the menu shows that, see below).
@@ -308,6 +309,59 @@ export default function Chart() {
     const first = gran === 0 ? useApp.getState().ticks[0]?.time ?? 0 : bars[0]?.time ?? 0;
     series.setMarkers(markers.filter((m) => (m.time as number) >= first));
   }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind]);
+
+  // ── Pre-trade barrier preview (Higher/Lower, Touch, Vanillas strike, Turbos) ──
+  // Relative barriers ("+0.50") follow the live spot, so the line moves with price, the way the
+  // contract would be struck if bought now. Hidden while a contract on this market shows its own.
+  const pre = useRef<{ series: ISeriesApi<any> | null; lines: IPriceLine[]; prices: number[] }>({ series: null, lines: [], prices: [] });
+  const params = useApp((s) => s.params);
+  const lastQuote = ticks.length ? ticks[ticks.length - 1].quote : undefined;
+  const liveBarrier = mine.some((c) => c.status === 'open' && !c.is_sold && (c.barrier || c.high_barrier || c.low_barrier));
+  useEffect(() => {
+    const series = activeSeries();
+    const want: { price: number; title: string }[] = [];
+    if (series && !liveBarrier && lastQuote != null && panelIsTrade) {
+      const at = (v: unknown) => {
+        const s = String(v ?? '').trim();
+        if (!s) return NaN;
+        return /^[+-]/.test(s) ? lastQuote + Number(s) : Number(s);
+      };
+      if (tt.barrier === 'offset') want.push({ price: at(params.barrierOffset), title: 'Barrier' });
+      if (tt.barrier === 'choices') want.push({ price: at(params.barrierChoice), title: tt.id === 'vanillas' ? 'Strike' : 'Barrier' });
+      if (tt.barrier === 'payout_per_point') {
+        for (const sd of tt.sides) {
+          const b = Number(proposals[sd.key]?.details?.barrier);
+          if (Number.isFinite(b) && b > 0) want.push({ price: b, title: sd.label });
+        }
+      }
+    }
+    const ok = want.filter((w) => Number.isFinite(w.price) && w.price > 0);
+    const color = cssVar('--accent');
+    const cur = pre.current;
+    cur.prices = ok.map((w) => w.price);
+    if (cur.series !== series || cur.lines.length !== ok.length) {
+      cur.lines.forEach((l) => {
+        try {
+          cur.series?.removePriceLine(l);
+        } catch {
+          /* series was replaced */
+        }
+      });
+      cur.lines = series ? ok.map((w) => series.createPriceLine({ price: w.price, color, lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: w.title })) : [];
+      // Turbos barriers sit well away from spot: stretch the price scale so the line stays on screen.
+      series?.applyOptions({
+        autoscaleInfoProvider: (orig: () => any) => {
+          const r = orig();
+          const ps = pre.current.prices;
+          if (!r?.priceRange || !ps.length) return r;
+          return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...ps), maxValue: Math.max(r.priceRange.maxValue, ...ps) } };
+        },
+      });
+      cur.series = series;
+    } else {
+      cur.lines.forEach((l, i) => l.applyOptions({ price: ok[i].price, title: ok[i].title, color }));
+    }
+  }, [lastQuote, params.barrierOffset, params.barrierChoice, tt, liveBarrier, proposals, kind, theme, panelIsTrade]);
 
   // ── Indicators, smart drawings and user drawings ────────────────────────
   useEffect(() => {
@@ -562,7 +616,14 @@ export default function Chart() {
     const span = (r.to - r.from) * f;
     ts.setVisibleLogicalRange({ from: r.to - span, to: r.to });
   };
+  const chartMax = useApp((s) => s.chartMax);
+  // Phones: maximize inside the app (bars and tabs hide, settings + Buy stay), like Deriv.
+  // Browser fullscreen there would cover the Buy button. Desktop keeps real fullscreen.
   const fullscreen = () => {
+    if (phone) {
+      useApp.setState({ chartMax: !chartMax });
+      return;
+    }
     if (document.fullscreenElement) void document.exitFullscreen();
     else void wrap.current?.requestFullscreen?.();
   };
@@ -633,7 +694,10 @@ export default function Chart() {
             <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
           ))}
         </select>
-        <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen">⤢</button>
+        <button onClick={fullscreen} title={phone ? (chartMax ? 'Restore' : 'Maximize chart') : 'Fullscreen'}
+          aria-label={phone ? (chartMax ? 'Restore chart' : 'Maximize chart') : 'Fullscreen'} aria-pressed={phone ? chartMax : undefined}>
+          {phone && chartMax ? '⤡' : '⤢'}
+        </button>
       </div>
       <div className="chart-tools">
         <button className={`tool ${menu === 'ind' ? 'on' : ''}`} title="Indicators" aria-label="Indicators" onClick={() => setMenu(menu === 'ind' ? null : 'ind')}>
