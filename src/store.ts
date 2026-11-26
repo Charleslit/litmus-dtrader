@@ -111,6 +111,12 @@ export interface AppState {
   panel: 'trade' | 'positions' | 'reports';
   /** Phones: chart takes the screen, settings + Buy stay (Deriv's maximize). */
   chartMax: boolean;
+  /**
+   * What Deriv says right now for this market + trade type, keyed `symbol|tradeTypeId`.
+   * Turbos' payout-per-point list depends on the stake (0.10 → 0.06…0.01, 2 → 1.2…0.2), so
+   * contracts_for's list alone would make low stakes look impossible.
+   */
+  live: { key: string; payoutChoices?: number[]; stakeMin?: number; stakeMax?: number } | null;
   pickerOpen: boolean;
 }
 
@@ -175,6 +181,7 @@ export const useApp = create<AppState>(() => ({
   theme: initialTheme(),
   panel: 'trade',
   chartMax: false,
+  live: null,
   pickerOpen: false,
 }));
 

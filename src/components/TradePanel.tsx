@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp, setParams } from '../store';
-import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards, useIsMobile } from '../hooks';
+import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards, useIsMobile, usePayoutChoices, useStakeLimits } from '../hooks';
 import { durationLimits, formatDur, UNIT_SECONDS, type DurUnit } from '../lib/tradeTypes';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { IconInfo } from './Icons';
@@ -88,11 +88,12 @@ export function DurationField() {
 export function StakeField({ label = 'Stake' }: { label?: string } = {}) {
   const stake = useApp((s) => s.params.stake);
   const currency = useApp((s) => s.currency);
-  const proposals = useApp((s) => s.proposals);
-  const v = Object.values(proposals).find((x) => x.validation?.stake || x.details?.minimum_stake);
-  const min = Number(v?.validation?.stake?.min ?? v?.details?.minimum_stake ?? 0.35);
-  const max = Number(v?.validation?.stake?.max ?? v?.details?.maximum_stake ?? 0) || undefined;
-  const bad = stake < min || (max != null && stake > max);
+  // Limits come from Deriv (they differ per market, e.g. Turbos 0.09 on Vol 10, 0.28 on Vol 100 1s).
+  // Unknown until Deriv answers: no made-up floor.
+  const lim = useStakeLimits();
+  const min = lim.min ?? 0.01;
+  const max = lim.max ?? undefined;
+  const bad = (lim.min != null && stake < lim.min) || (max != null && stake > max);
   const [txt, setTxt] = useState<string | null>(null);
   const bump = (d: number) => setParams({ stake: Math.max(min, +(stake + d).toFixed(2)) });
   return (
@@ -109,7 +110,7 @@ export function StakeField({ label = 'Stake' }: { label?: string } = {}) {
           onBlur={() => setTxt(null)} />
         <button aria-label="Increase stake" onClick={() => bump(stake >= 10 ? 5 : 1)}>+</button>
       </div>
-      <div className={`hint ${bad ? 'bad' : ''}`}>Min {min.toFixed(2)}{max ? ` · Max ${max.toFixed(2)}` : ''}</div>
+      <div className={`hint ${bad ? 'bad' : ''}`}>{lim.min != null ? `Min ${lim.min.toFixed(2)}` : 'Min —'}{max ? ` · Max ${max.toFixed(2)}` : ''}</div>
     </div>
   );
 }
@@ -318,14 +319,15 @@ export function ContractFields({ stakeLabel }: { stakeLabel?: string }) {
   const growth: number[] = rows[0]?.growth_rate_range || [];
   const mults: number[] = rows[0]?.multiplier_range || [];
   const accu = proposals.buy?.details;
+  const ppp = usePayoutChoices();
   return (
     <>
         {tt.barrier === 'digit' && <DigitField />}
         {tt.duration && <DurationField />}
         {tt.barrier === 'offset' && <OffsetBarrierField />}
         {tt.barrier === 'choices' && <ChoiceBarrierField />}
-        {tt.barrier === 'payout_per_point' && (rows[0]?.payout_choices?.length ?? 0) > 0 && (
-          <RangeChips label={`Payout per point (${currency})`} values={rows[0].payout_choices} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
+        {tt.barrier === 'payout_per_point' && ppp.length > 0 && (
+          <RangeChips label={`Payout per point (${currency})`} values={ppp} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
         )}
         <StakeField label={stakeLabel} />
         {tt.growthRate && growth.length > 0 && (
@@ -372,10 +374,12 @@ function PhoneContractFields() {
   const growth: number[] = rows[0]?.growth_rate_range || [];
   const mults: number[] = rows[0]?.multiplier_range || [];
   const accu = proposals.buy?.details;
-  const ppp = tt.barrier === 'payout_per_point' && (rows[0]?.payout_choices?.length ?? 0) > 0;
+  const pppList = usePayoutChoices();
+  const ppp = tt.barrier === 'payout_per_point' && pppList.length > 0;
   const hasBarrier = tt.barrier === 'offset' || tt.barrier === 'choices' || ppp;
   const hasRisk = tt.takeProfit || tt.stopLoss;
-  const stakeErr = Object.values(proposals).some((x) => x.validation?.stake && (p.stake < Number(x.validation.stake.min) || p.stake > Number(x.validation.stake.max)));
+  const lim = useStakeLimits();
+  const stakeErr = (lim.min != null && p.stake < lim.min) || (lim.max != null && p.stake > lim.max);
 
   const card = (id: SheetId, label: string, value: string, err = false) => (
     <button key={id} className={`pcard ${err ? 'err' : ''}`} onClick={() => setSheet(id)} aria-haspopup="dialog">
@@ -416,7 +420,7 @@ function PhoneContractFields() {
             </div>
             <div className="sheet-body">
               {sheet === 'barrier' && (tt.barrier === 'offset' ? <OffsetBarrierField /> : tt.barrier === 'choices' ? <ChoiceBarrierField /> : (
-                <RangeChips label={`Payout per point (${currency})`} values={rows[0].payout_choices} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
+                <RangeChips label={`Payout per point (${currency})`} values={pppList} value={p.payoutPerPoint} fmt={(n) => String(n)} onPick={(n) => setParams({ payoutPerPoint: n })} />
               ))}
               {sheet === 'stake' && <StakeField />}
               {sheet === 'growth' && (

@@ -80,10 +80,38 @@ export function useOfferedTypes(): Set<string> {
   );
 }
 
+const liveKey = () => {
+  const s = useApp.getState();
+  return `${s.symbol}|${s.tradeTypeId}`;
+};
+function setLive(patch: { payoutChoices?: number[]; stakeMin?: number; stakeMax?: number }) {
+  const key = liveKey();
+  useApp.setState((s) => ({ live: { ...(s.live?.key === key ? s.live : {}), ...patch, key } }));
+}
+
+/** Payout-per-point choices: Deriv's live list for the current stake, else contracts_for's. */
+export function usePayoutChoices(): number[] {
+  const tt = useTradeType();
+  const rows = useContractRows(tt);
+  const live = useApp((s) => (s.live?.key === `${s.symbol}|${s.tradeTypeId}` ? s.live.payoutChoices : undefined));
+  return live?.length ? live : (rows[0]?.payout_choices || []).map(Number);
+}
+
+/** Stake limits Deriv reported for this market + trade type (null until it has said). */
+export function useStakeLimits(): { min: number | null; max: number | null } {
+  const live = useApp((s) => (s.live?.key === `${s.symbol}|${s.tradeTypeId}` ? s.live : null));
+  const proposals = useApp((s) => s.proposals);
+  const v = Object.values(proposals).find((x) => x.validation?.stake);
+  const min = Number(v?.validation?.stake?.min ?? live?.stakeMin);
+  const max = Number(v?.validation?.stake?.max ?? live?.stakeMax);
+  return { min: Number.isFinite(min) && min > 0 ? min : null, max: Number.isFinite(max) && max > 0 ? max : null };
+}
+
 /** Keeps params valid for the selected trade type + symbol. */
 export function useParamGuards() {
   const tt = useTradeType();
   const rows = useContractRows(tt);
+  const pppChoices = usePayoutChoices();
   const params = useApp((s) => s.params);
   useEffect(() => {
     if (!rows.length) return;
@@ -113,7 +141,7 @@ export function useParamGuards() {
       if (row?.barrier && !params.barrierOffset) patch.barrierOffset = row.barrier;
     }
     if (tt.barrier === 'payout_per_point') {
-      const ch: number[] = rows[0]?.payout_choices || [];
+      const ch = pppChoices;
       if (ch.length && !ch.includes(params.payoutPerPoint)) patch.payoutPerPoint = ch[Math.floor(ch.length / 2)];
     }
     if (tt.multiplier) {
@@ -197,9 +225,29 @@ export function useProposals(nonce: number) {
               commission: pr.commission,
               validation: pr.validation_params,
             };
+            const pc = Array.isArray(pr.payout_choices) ? pr.payout_choices.map(Number).filter((n: number) => n > 0) : [];
+            const vs = pr.validation_params?.stake;
+            if (pc.length || vs) setLive({ ...(pc.length ? { payoutChoices: pc } : {}), ...(vs ? { stakeMin: Number(vs.min), stakeMax: Number(vs.max) } : {}) });
             useApp.setState((s) => ({ proposals: { ...s.proposals, [side.key]: view } }));
           },
           (e) => {
+            // Turbos: this stake allows a different payout-per-point list. Take Deriv's list and
+            // keep the same position in it (params change → proposals re-run).
+            const ppp: number[] | undefined = e.details?.payout_per_point_choices;
+            if (tt.barrier === 'payout_per_point' && ppp?.length) {
+              const list = ppp.map(Number);
+              const s = useApp.getState();
+              const old = s.live?.key === liveKey() && s.live.payoutChoices?.length ? s.live.payoutChoices : list;
+              const idx = Math.max(0, old.indexOf(s.params.payoutPerPoint));
+              setLive({ payoutChoices: list });
+              if (!list.includes(s.params.payoutPerPoint)) {
+                setParams({ payoutPerPoint: list[Math.min(idx, list.length - 1)] });
+                return;
+              }
+            }
+            // Stake below Deriv's minimum: remember the real minimum Deriv quoted.
+            const least = /at least (\d+(?:\.\d+)?)/.exec(String(e.message || ''));
+            if (e.details?.field === 'amount' && least) setLive({ stakeMin: Number(least[1]) });
             const fresh: string[] | undefined = e.details?.barrier_choices;
             if (!retried && tt.barrier === 'choices' && fresh?.length) {
               inner = start(side, fresh[Math.min(choiceIdx, fresh.length - 1)], true);
