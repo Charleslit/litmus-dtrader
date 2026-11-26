@@ -2,6 +2,7 @@
  * Session controller: one place where injected credentials become a socket.
  */
 import { DerivWs, PUBLIC_WS_URL } from './lib/derivWs';
+import { listenForSim } from './sim';
 import { listAccounts, mintOtpUrl, completeOAuthIfReturning, type OptionsAccount } from './lib/session';
 import { parseBridgeMessage, stripSecrets, classifyToken, type LaunchConfig, isDemoAccount } from './lib/config';
 import { resolveTradeTypeId } from './lib/tradeTypes';
@@ -334,7 +335,10 @@ export async function boot(cfg: LaunchConfig) {
     patAppId: cfg.patAppId,
   });
   creds.appId = cfg.appId;
-  if (cfg.embedded) listenForHostAuth();
+  if (cfg.embedded) {
+    listenForHostAuth();
+    listenForSim();
+  }
 
   try {
     const back = await completeOAuthIfReturning();

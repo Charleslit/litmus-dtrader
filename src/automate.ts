@@ -3,6 +3,7 @@
  * signal, and stop rules. One contract at a time; stops on disconnect or account change.
  */
 import { create } from 'zustand';
+import { simActive, simBuy } from './sim';
 import { useApp, toast, type Contract } from './store';
 import { buildProposal } from './hooks';
 import { watchContract, postToHost } from './controller';
@@ -360,7 +361,9 @@ export async function startBot(cfgOverride?: BotConfig) {
       try {
         // A platform signal was priced a moment ago; reuse that proposal while it is fresh.
         const pr: any = priced ? { proposal: priced } : await s.api.send(req);
-        buy = (await s.api.send({ buy: pr.proposal.id, price: Math.max(Number(pr.proposal.ask_price), strat.stake) })).buy;
+        buy = simActive()
+          ? (await simBuy({ req, stake: Number(pr.proposal.ask_price) || strat.stake, payout: Number(pr.proposal.payout), askPrice: Number(pr.proposal.ask_price) })).buy
+          : (await s.api.send({ buy: pr.proposal.id, price: Math.max(Number(pr.proposal.ask_price), strat.stake) })).buy;
       } catch (e: any) {
         finalMsg = `Purchase failed: ${e?.message || e}`;
         break;
@@ -368,7 +371,7 @@ export async function startBot(cfgOverride?: BotConfig) {
       if (ld) note = `${ladder} ${ld.note}${note ? ` · ${note}` : ''}`;
       const row: LogRow = { n: stats.trades + 1, time: Date.now(), side, contractType, stake: Number(buy.buy_price), profit: null, won: null, contractId: buy.contract_id, note };
       useBot.setState((b) => ({ log: [row, ...b.log].slice(0, 300), phase: 'In trade…' }));
-      watchContract(s.api, buy.contract_id);
+      if (!simActive()) watchContract(s.api, buy.contract_id);
       postToHost({ type: 'TRADE_PLACED', contract_id: buy.contract_id, transaction_id: buy.transaction_id, buy_price: Number(buy.buy_price), currency: s.currency, contract_type: contractType, underlying: s.symbol, symbol: s.symbol, date_start: buy.start_time, status: 'open', source: 'automate' });
 
       const p = s.params;

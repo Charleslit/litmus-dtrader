@@ -3,6 +3,7 @@ import { useApp, setParams, toast, type ProposalView } from './store';
 import { TRADE_TYPE_BY_ID, durationLimits, clampDuration, type TradeTypeDef } from './lib/tradeTypes';
 import { postToHost, watchContract } from './controller';
 import { DerivApiError } from './lib/derivWs';
+import { simActive, simBuy } from './sim';
 
 const MAX_TICKS = 1500;
 
@@ -287,10 +288,14 @@ export function useBuy() {
     if (!pv?.id) return;
     useApp.setState({ buying: sideKey });
     try {
-      const res: any = await s.api.send({ buy: pv.id, price: Math.max(pv.askPrice ?? s.params.stake, s.params.stake) });
+      // Owner simulation: the host's simulator settles it (Deriv's live quote, simulated result).
+      const simulated = simActive();
+      const res: any = simulated
+        ? await simBuy({ req: buildProposal(tt, sideKey), stake: pv.askPrice ?? s.params.stake, payout: pv.payout, askPrice: pv.askPrice })
+        : await s.api.send({ buy: pv.id, price: Math.max(pv.askPrice ?? s.params.stake, s.params.stake) });
       const b = res.buy;
       lastBuy.current = { side: sideKey };
-      watchContract(s.api, b.contract_id);
+      if (!simulated) watchContract(s.api, b.contract_id);
       if (typeof b.balance_after === 'number') useApp.setState({ balance: b.balance_after });
       const side = tt.sides.find((x) => x.key === sideKey)!;
       toast({ tone: 'info', title: `${side.label} · ${Number(b.buy_price).toFixed(2)} ${s.currency}`, body: b.longcode }, 3000);
