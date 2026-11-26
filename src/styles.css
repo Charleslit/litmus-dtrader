@@ -266,6 +266,7 @@ input { font: inherit; color: inherit; }
 .type-btn:disabled { color: var(--text-3); }
 .picker .mk { display: flex; flex-direction: column; min-height: 0; }
 .picker .mk-head { padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--line); }
+.picker-close { display: none; }
 .search { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 8px 12px; color: var(--text-3); }
 .search input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--text); }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -363,7 +364,9 @@ input { font: inherit; color: inherit; }
   .chart-wrap { margin: 6px 0; }
   .panel { margin: 0 0 6px; max-height: 52dvh; }
   .panel-scroll { padding: 10px; gap: 8px; }
-  .buy-area { flex-direction: row; padding: 10px; }
+  .buy-area { flex-direction: row; flex-wrap: wrap; padding: 10px; }
+  .buy-area .buy-err { flex-basis: 100%; }
+  .buy-area .buy-btn { flex: 1 1 0; }
   .buy-btn { min-height: 52px; padding: 8px 10px; min-width: 0; }
   .buy-btn .l small { display: none; }
   .buy-btn .r { white-space: nowrap; }
@@ -374,6 +377,9 @@ input { font: inherit; color: inherit; }
   .picker { left: 0; top: 0; width: 100vw; height: 100dvh; border-radius: 0; grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .picker .types { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; gap: 4px; }
   .picker .types h3, .picker .types h4 { display: none; }
+  .picker .mk-head { display: grid; grid-template-columns: 1fr 44px; align-items: center; }
+  .picker .mk-head .tabs { grid-column: 1 / -1; }
+  .picker-close { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 10px; background: var(--surface-2, transparent); color: var(--text); font-size: 26px; line-height: 1; cursor: pointer; }
   .type-btn { white-space: nowrap; }
   .mk-row { grid-template-columns: 30px 1fr 64px 28px; }
   .mk-row .spark { display: none; }
