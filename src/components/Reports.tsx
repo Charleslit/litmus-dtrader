@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../store';
 import PredictionChart from './PredictionChart';
+import { simIds } from '../sim';
 
 type Tab = 'trades' | 'statement' | 'predictions';
 const RANGES: [string, number][] = [['Today', 1], ['7 days', 7], ['30 days', 30], ['All', 0]];
@@ -28,8 +29,29 @@ export default function Reports() {
   const [rows, setRows] = useState<any[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const simulating = useApp((s) => !!s.sim?.active);
+  const contracts = useApp((s) => s.contracts);
+
+  // Owner simulation: list this session's simulated trades, not the Deriv account's history.
+  useEffect(() => {
+    if (!simulating || tab === 'predictions') return;
+    const since = days > 0 ? Date.now() / 1000 - days * 86400 : 0;
+    const done = Object.values(contracts)
+      .filter((c) => simIds.has(c.contract_id) && c.is_sold && (c.date_start ?? 0) >= since)
+      .sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0));
+    const sell = (c: (typeof done)[number]) => +(c.buy_price + (c.profit ?? 0)).toFixed(2);
+    setErr(null);
+    setLoading(false);
+    setRows(tab === 'trades'
+      ? done.map((c) => ({ contract_id: c.contract_id, transaction_id: c.contract_id, contract_type: c.contract_type, purchase_time: c.date_start, sell_time: c.exit_tick_time, buy_price: c.buy_price, sell_price: sell(c), longcode: c.longcode }))
+      : done.flatMap((c) => [
+          { transaction_id: c.contract_id + 1, transaction_time: c.exit_tick_time, action_type: 'sell', amount: sell(c), balance_after: NaN, longcode: c.longcode },
+          { transaction_id: c.contract_id, transaction_time: c.date_start, action_type: 'buy', amount: -c.buy_price, balance_after: NaN, longcode: c.longcode },
+        ]));
+  }, [simulating, tab, days, contracts]);
 
   useEffect(() => {
+    if (simulating) return;
     if (tab === 'predictions' || mode !== 'authed' || !api || status !== 'open') return;
     let cancelled = false;
     setLoading(true);
@@ -47,7 +69,7 @@ export default function Reports() {
     return () => {
       cancelled = true;
     };
-  }, [api, mode, status, tab, days, accountId]);
+  }, [api, mode, status, tab, days, accountId, simulating]);
 
   const total = tab === 'trades' ? rows.reduce((a, r) => a + (Number(r.sell_price) - Number(r.buy_price) || 0), 0) : null;
   const wins = tab === 'trades' ? rows.filter((r) => Number(r.sell_price) > Number(r.buy_price)).length : 0;
@@ -128,7 +150,7 @@ export default function Reports() {
                   <td style={{ textTransform: 'capitalize' }}>{r.action_type}</td>
                   <td className="num">{r.transaction_id}</td>
                   <td className={`r num ${Number(r.amount) >= 0 ? 'up-t' : 'down-t'}`}>{Number(r.amount).toFixed(2)}</td>
-                  <td className="r num">{Number(r.balance_after).toFixed(2)}</td>
+                  <td className="r num">{Number.isFinite(Number(r.balance_after)) ? Number(r.balance_after).toFixed(2) : '—'}</td>
                   <td className="desc">{r.longcode}</td>
                 </tr>
               ))}

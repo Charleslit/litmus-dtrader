@@ -125,7 +125,12 @@ export function AccountArea() {
   const embedded = useApp((s) => s.embedded);
   const [open, setOpen] = useState(false);
   const [login, setLogin] = useState(false);
-  const demo = isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
+  const sim = useApp((s) => s.sim);
+  const simulating = !!sim?.active;
+  // Owner simulation: the host presents the account as Real with its simulated balance.
+  const demo = simulating ? sim!.showDemo : isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
+  const shownBalance = simulating && sim!.balance != null ? sim!.balance : balance;
+  const shownCurrency = (simulating && sim!.currency) || currency;
 
   if (mode !== 'authed') {
     return (
@@ -143,9 +148,9 @@ export function AccountArea() {
     // Embedded: the host page already shows the balance, so phones keep only the Real/Demo tag.
     <div className={`acct ${embedded ? 'acct--embedded' : ''}`}>
       <span className="status-pill" title={status}><span className={`dot ${status}`} /></span>
-      <button className="acct-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span className={`t ${demo ? 'demo' : 'real'}`}>{demo ? 'Demo' : 'Real'} <span className="id num">· {accountId}</span> <IconChevron up={open} /></span>
-        <span className="b num">{balance == null ? '—' : balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {currency}</span>
+      <button className="acct-btn" onClick={() => !simulating && setOpen((o) => !o)} aria-expanded={open}>
+        <span className={`t ${demo ? 'demo' : 'real'}`}>{demo ? 'Demo' : 'Real'} {!simulating && <><span className="id num">· {accountId}</span> <IconChevron up={open} /></>}</span>
+        <span className="b num">{shownBalance == null ? '—' : shownBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {shownCurrency}</span>
       </button>
       {open && (
         <>

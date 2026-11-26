@@ -111,6 +111,8 @@ export interface AppState {
   panel: 'trade' | 'positions' | 'reports';
   /** Phones: chart takes the screen, settings + Buy stay (Deriv's maximize). */
   chartMax: boolean;
+  /** Owner simulation state pushed by the host (see sim.ts); null when the host never said. */
+  sim: import('./sim').SimState | null;
   /**
    * What Deriv says right now for this market + trade type, keyed `symbol|tradeTypeId`.
    * Turbos' payout-per-point list depends on the stake (0.10 → 0.06…0.01, 2 → 1.2…0.2), so
@@ -181,6 +183,7 @@ export const useApp = create<AppState>(() => ({
   theme: initialTheme(),
   panel: 'trade',
   chartMax: false,
+  sim: null,
   live: null,
   pickerOpen: false,
 }));
