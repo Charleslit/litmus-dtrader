@@ -575,6 +575,7 @@ input { font: inherit; color: inherit; }
   @container (max-height: 340px) {
     .chart-host.with-rsi { bottom: 0; }
     .rsi-host { display: none; }
+    .chart-wrap.has-rsi .chart-tools { bottom: 30px; } /* tools sat 136px up, over the badge */
   }
 
   /* Chart chrome on phones: a short tool row at the bottom-left instead of a tall column,
@@ -609,3 +610,28 @@ input { font: inherit; color: inherit; }
   .smart-read.open .smart-read__msg { display: block; }
   .smart-read__body { max-height: 38vh; overflow-y: auto; }
 }
+
+/* Phones: Manual settings as one row of summary cards; each opens a bottom sheet. */
+.pcards { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 0 2px; }
+.pcards::-webkit-scrollbar { display: none; }
+.pcards > * { flex: 0 0 auto; }
+.pcards .field, .pcard {
+  min-width: 92px; height: 52px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--text); display: flex; flex-direction: column; justify-content: center;
+  align-items: flex-start; gap: 2px; text-align: left; cursor: pointer;
+}
+.pcards .field .lbl, .pcard .lbl { font-size: 11px; color: var(--text-2); }
+.pcards .field .val, .pcard .val { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.pcard.err { border-color: var(--down); }
+.pcard.on { border-color: var(--up); }
+.sheet-scrim { background: rgba(0, 0, 0, .35); }
+.sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 31; max-height: 70dvh; overflow-y: auto;
+  background: var(--surface); border-radius: 16px 16px 0 0; border-top: 1px solid var(--line);
+  padding: 0 14px calc(14px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -8px 30px rgba(0, 0, 0, .25);
+}
+.sheet-head { position: sticky; top: 0; background: var(--surface); display: flex; justify-content: space-between; align-items: center; padding: 12px 0 10px; }
+.sheet-head b { font-size: 16px; }
+.sheet-done { height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: var(--text); color: var(--surface); font-weight: 600; cursor: pointer; }
+.sheet-body { display: flex; flex-direction: column; gap: 12px; }
+.sheet-body .chip { min-height: 40px; min-width: 52px; }
