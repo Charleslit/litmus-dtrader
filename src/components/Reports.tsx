@@ -81,7 +81,7 @@ export default function Reports() {
     const blob = new Blob([toCsv(flat)], { type: 'text/csv' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${tab === 'trades' ? 'trade-table' : 'statement'}-${accountId}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${tab === 'trades' ? 'trade-table' : 'statement'}-${simulating ? 'account' : accountId}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
   };

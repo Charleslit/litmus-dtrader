@@ -391,6 +391,7 @@ export default function AutomatePanel({ onEditContract }: { onEditContract?: () 
   const signalable = tt.sides.some((s) => tickOutcome(s.contractType, 0, 1, 2, 5, 1) !== null);
   const blocker = automateBlocker(tt, quickCfg);
   const demo = isDemoAccount(accountId) || accounts.find((a) => a.account_id === accountId)?.account_type === 'demo';
+  const simulating = useApp((s) => !!s.sim?.active);
   const side = tt.sides.some((s) => s.key === cfg.side) ? cfg.side : tt.sides[0].key;
   const setStrat = (p: Partial<typeof cfg.strategy>) => setBotCfg({ strategy: { ...cfg.strategy, ...p } });
   const setRules = (p: Partial<typeof cfg.rules>) => setBotCfg({ rules: { ...cfg.rules, ...p } });
@@ -544,7 +545,8 @@ export default function AutomatePanel({ onEditContract }: { onEditContract?: () 
       </div>
       <div className="buy-area">
         {blocker && <div className="buy-err">{blocker}</div>}
-        {mode === 'authed' && !running && (
+        {/* Owner simulation presents as Real: no Demo account line (the header already shows Real). */}
+        {mode === 'authed' && !running && !simulating && (
           <div className="kv"><span>Account</span><b className={demo ? 'demo-t' : 'real-t'}>{demo ? 'Demo' : 'REAL'} · {accountId}</b></div>
         )}
         {running ? (
