@@ -29,15 +29,28 @@ export function useMarketData() {
       (m) => {
         if (m.msg_type === 'history') {
           const { prices, times } = m.history;
+          const dedup: { time: number; quote: number }[] = [];
+          for (let i = 0; i < times.length; i++) {
+            const pt = { time: times[i], quote: prices[i] };
+            const prev = dedup[dedup.length - 1];
+            if (prev && prev.time === pt.time) dedup[dedup.length - 1] = pt;
+            else if (!prev || pt.time > prev.time) dedup.push(pt);
+          }
           useApp.setState({
             pip: m.pip_size ?? useApp.getState().pip,
-            ticks: times.map((t: number, i: number) => ({ time: t, quote: prices[i] })),
+            ticks: dedup,
           });
         } else if (m.msg_type === 'tick' && m.tick?.symbol === symbol) {
           const t = { time: m.tick.epoch, quote: m.tick.quote };
           useApp.setState((s) => {
             const last = s.ticks[s.ticks.length - 1];
-            if (last && last.time >= t.time) return {};
+            if (last && last.time > t.time) return {};
+            if (last && last.time === t.time) {
+              if (last.quote === t.quote && (m.tick.pip_size == null || m.tick.pip_size === s.pip)) return {};
+              const next = s.ticks.slice();
+              next[next.length - 1] = t;
+              return { ticks: next, pip: m.tick.pip_size ?? s.pip };
+            }
             const next = s.ticks.length >= MAX_TICKS ? s.ticks.slice(-MAX_TICKS + 1) : s.ticks.slice();
             next.push(t);
             return { ticks: next, pip: m.tick.pip_size ?? s.pip };
@@ -330,6 +343,35 @@ export async function sellContract(contractId: number) {
     await api.send({ sell: contractId, price: 0 });
   } catch (e: any) {
     toast({ tone: 'error', title: 'Could not close', body: e?.message });
+  }
+}
+
+export async function updateContractLimits(
+  contractId: number,
+  limits: { take_profit?: number | null; stop_loss?: number | null },
+): Promise<{ ok: boolean; error?: string }> {
+  const api = useApp.getState().api;
+  if (!api) return { ok: false, error: 'Not connected to Deriv' };
+  const limit_order: Record<string, number | null> = {};
+  if (limits.take_profit !== undefined) limit_order.take_profit = limits.take_profit;
+  if (limits.stop_loss !== undefined) limit_order.stop_loss = limits.stop_loss;
+  try {
+    const res: any = await api.send({
+      contract_update: 1,
+      contract_id: contractId,
+      limit_order,
+    });
+    if (res?.error) {
+      const msg = res.error.message || 'Could not update limits';
+      toast({ tone: 'error', title: 'Limit update failed', body: msg });
+      return { ok: false, error: msg };
+    }
+    toast({ tone: 'info', title: 'Limits updated' }, 2500);
+    return { ok: true };
+  } catch (e: any) {
+    const msg = e instanceof DerivApiError ? e.message : e?.message || 'Could not update limits';
+    toast({ tone: 'error', title: 'Limit update failed', body: msg });
+    return { ok: false, error: msg };
   }
 }
 

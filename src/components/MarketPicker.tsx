@@ -108,7 +108,7 @@ export default function MarketPicker() {
   };
 
   const pick = (sym: string) => {
-    useApp.setState({ symbol: sym, pickerOpen: false, proposals: {} });
+    useApp.setState({ symbol: sym, pickerOpen: false, proposals: {}, userPickedSymbol: true });
   };
 
   const groupsByType = ['Directional', 'Growth based', 'Digit based'] as const;

@@ -3,6 +3,9 @@ import type { DerivWs, WsStatus } from './lib/derivWs';
 import type { ActiveSymbol } from './lib/markets';
 import type { DurUnit } from './lib/tradeTypes';
 import type { OptionsAccount } from './lib/session';
+import { isChartKind, parseSymbolFromShortcode, pickSmartChartView, type ChartKind } from './lib/tradeFocus';
+
+export type { ChartKind };
 
 export type Mode = 'public' | 'authing' | 'authed';
 
@@ -20,6 +23,54 @@ export interface ProposalView {
   details?: Record<string, any>;
   commission?: number;
   validation?: Record<string, any>;
+}
+
+export type LimitOrderLevel = {
+  order_amount?: number;
+  value?: string;
+  display_name?: string;
+};
+
+export type LimitOrder = {
+  take_profit?: LimitOrderLevel;
+  stop_loss?: LimitOrderLevel;
+  stop_out?: LimitOrderLevel;
+};
+
+export type TickStreamPoint = {
+  epoch: number;
+  tick: number;
+  tick_display_value?: string;
+};
+
+export interface HostEngineTradeMeta {
+  contractId?: string;
+  signalId?: string;
+  symbol?: string;
+  contractType?: string;
+  engineMode?: string;
+  rideStep?: number | null;
+  regime?: string | null;
+  regimeConfidence?: number | null;
+  rationale?: string | null;
+  payoutX?: number | null;
+  duration?: number | null;
+  durationUnit?: string | null;
+  outcome?: string | null;
+  profitLoss?: number | null;
+  createdAt?: string | null;
+}
+
+export interface HostEngineContext {
+  enabled?: boolean;
+  running?: boolean;
+  mode?: string;
+  riskProfile?: string;
+  rideState?: { step: number; stage: string; lockedProfit: number; cycleNetProfit: number } | null;
+  sessionState?: { dayNetPnl: number; dayTrades: number; dayWins: number; lockReason?: string | null } | null;
+  nextWaveSec?: number | null;
+  tradesByContractId?: Record<string, HostEngineTradeMeta>;
+  recentTrades?: HostEngineTradeMeta[];
 }
 
 export interface Contract {
@@ -50,6 +101,28 @@ export interface Contract {
   longcode?: string;
   currency?: string;
   transaction_ids?: { buy?: number; sell?: number };
+
+  multiplier?: number;
+  commission?: number;
+  growth_rate?: number;
+  shortcode?: string;
+  sell_price?: number;
+  sell_time?: number;
+  date_settlement?: number;
+  limit_order?: LimitOrder;
+  entry_spot_display_value?: string;
+  current_spot_display_value?: string;
+  exit_tick_display_value?: string;
+  current_spot_time?: number;
+  tick_stream?: TickStreamPoint[];
+  current_spot_high_barrier?: string;
+  current_spot_low_barrier?: string;
+  tick_size_barrier?: number;
+  cancellation?: { ask_price?: number; date_expiry?: number };
+  validation_error?: string;
+  is_expired?: number;
+  is_settleable?: number;
+  audit_details?: Record<string, any>;
 }
 
 export interface Toast {
@@ -107,6 +180,22 @@ export interface AppState {
   contracts: Record<number, Contract>;
   toasts: Toast[];
 
+  selectedContractId: number | null;
+  inspectedContractId: number | null;
+  chartKind: ChartKind;
+  chartInterval: number;
+  chartTimeframeLocked: boolean;
+  userPickedSymbol: boolean;
+  closedHistoryLoaded: boolean;
+  v2Context: HostEngineContext | null;
+
+  setChartKind: (kind: ChartKind, lock?: boolean) => void;
+  setChartInterval: (iv: number, lock?: boolean) => void;
+  focusContract: (c: Contract, opts?: { inspect?: boolean; forceTimeframe?: boolean }) => void;
+  setInspectedContractId: (id: number | null) => void;
+  setV2Context: (ctx: HostEngineContext | null) => void;
+  mergeContracts: (list: Contract[], preserveExisting?: boolean) => void;
+
   theme: 'light' | 'dark';
   panel: 'trade' | 'positions' | 'reports';
   /** Phones: chart takes the screen, settings + Buy stay (Deriv's maximize). */
@@ -146,10 +235,85 @@ function initialTheme(): 'light' | 'dark' {
   } catch {
     /* storage blocked */
   }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export const useApp = create<AppState>(() => ({
+function initialChartKind(): ChartKind {
+  try {
+    const raw = localStorage.getItem('ldt_chart_kind');
+    if (raw) {
+      let val: unknown = raw;
+      try {
+        val = JSON.parse(raw);
+      } catch {
+        val = raw;
+      }
+      if (isChartKind(val)) return val;
+    }
+  } catch {
+    /* storage blocked */
+  }
+  return 'area';
+}
+
+function initialChartInterval(): number {
+  try {
+    const raw = localStorage.getItem('ldt_chart_iv');
+    if (raw != null && raw !== '') {
+      let val: unknown = raw;
+      try {
+        val = JSON.parse(raw);
+      } catch {
+        val = raw;
+      }
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  } catch {
+    /* storage blocked */
+  }
+  return 0;
+}
+
+function saveStorage(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage blocked */
+  }
+}
+
+const SETTLEMENT_KEYS = new Set([
+  'status',
+  'is_sold',
+  'is_valid_to_sell',
+  'sell_price',
+  'sell_time',
+  'date_settlement',
+  'profit',
+  'profit_percentage',
+  'payout',
+]);
+
+function mergeOneContract(existing: Contract | undefined, incoming: Contract, preserveExisting: boolean): Contract {
+  if (!existing) return incoming;
+  const existingOpen = existing.status === 'open' && !existing.is_sold;
+  const incomingClosed = Boolean(incoming.is_sold) || (Boolean(incoming.status) && incoming.status !== 'open');
+  const out: Record<string, any> = { ...existing };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === undefined) continue;
+    if (!preserveExisting) {
+      out[k] = v;
+    } else if (existingOpen && incomingClosed && SETTLEMENT_KEYS.has(k)) {
+      out[k] = v;
+    } else if (out[k] === undefined || out[k] === null || out[k] === '') {
+      out[k] = v;
+    }
+  }
+  return out as Contract;
+}
+
+export const useApp = create<AppState>((set) => ({
   mode: 'public',
   status: 'idle',
   authError: null,
@@ -180,6 +344,71 @@ export const useApp = create<AppState>(() => ({
   contracts: {},
   toasts: [],
 
+  selectedContractId: null,
+  inspectedContractId: null,
+  chartKind: initialChartKind(),
+  chartInterval: initialChartInterval(),
+  chartTimeframeLocked: false,
+  userPickedSymbol: false,
+  closedHistoryLoaded: false,
+  v2Context: null,
+
+  setChartKind: (kind, lock) =>
+    set((s) => {
+      saveStorage('ldt_chart_kind', kind);
+      const bumpIv = kind !== 'area' && s.chartInterval === 0 ? 60 : s.chartInterval;
+      if (bumpIv !== s.chartInterval) saveStorage('ldt_chart_iv', bumpIv);
+      return {
+        chartKind: kind,
+        chartInterval: bumpIv,
+        ...(lock !== undefined ? { chartTimeframeLocked: lock } : {}),
+      };
+    }),
+
+  setChartInterval: (iv, lock) =>
+    set(() => {
+      saveStorage('ldt_chart_iv', iv);
+      return {
+        chartInterval: iv,
+        ...(lock !== undefined ? { chartTimeframeLocked: lock } : {}),
+      };
+    }),
+
+  focusContract: (c, opts) =>
+    set((s) => {
+      const sym = (typeof c.underlying === 'string' && c.underlying.trim()) || parseSymbolFromShortcode(c.shortcode);
+      const patch: Partial<AppState> = {
+        selectedContractId: c.contract_id,
+        proposals: {},
+      };
+      if (sym) patch.symbol = sym;
+      if (s.panel === 'reports') patch.panel = 'positions';
+      if (!s.chartTimeframeLocked || opts?.forceTimeframe) {
+        const view = pickSmartChartView(c);
+        patch.chartKind = view.kind;
+        patch.chartInterval = view.interval;
+      }
+      if (opts?.inspect) {
+        patch.inspectedContractId = c.contract_id;
+      }
+      return patch;
+    }),
+
+  setInspectedContractId: (id) => set({ inspectedContractId: id }),
+
+  setV2Context: (ctx) => set({ v2Context: ctx }),
+
+  mergeContracts: (list, preserveExisting = true) =>
+    set((s) => {
+      if (!list.length) return {};
+      const next = { ...s.contracts };
+      for (const c of list) {
+        if (!c || !Number.isFinite(c.contract_id)) continue;
+        next[c.contract_id] = mergeOneContract(next[c.contract_id], c, preserveExisting);
+      }
+      return { contracts: next };
+    }),
+
   theme: initialTheme(),
   panel: 'trade',
   chartMax: false,
@@ -189,12 +418,14 @@ export const useApp = create<AppState>(() => ({
 }));
 
 // Apply the theme attribute synchronously, before any component reads CSS variables.
-document.documentElement.dataset.theme = useApp.getState().theme;
-useApp.subscribe((s, prev) => {
-  if (s.theme !== prev.theme) document.documentElement.dataset.theme = s.theme;
-});
+if (typeof document !== 'undefined') {
+  document.documentElement.dataset.theme = useApp.getState().theme;
+  useApp.subscribe((s, prev) => {
+    if (s.theme !== prev.theme) document.documentElement.dataset.theme = s.theme;
+  });
+}
 
-export const setParams =(p: Partial<Params>) => useApp.setState((s) => ({ params: { ...s.params, ...p } }));
+export const setParams = (p: Partial<Params>) => useApp.setState((s) => ({ params: { ...s.params, ...p } }));
 
 let toastSeq = 1;
 export function toast(t: Omit<Toast, 'id'>, ms = 4500) {
@@ -204,5 +435,12 @@ export function toast(t: Omit<Toast, 'id'>, ms = 4500) {
 }
 
 export function upsertContract(c: Partial<Contract> & { contract_id: number }) {
-  useApp.setState((s) => ({ contracts: { ...s.contracts, [c.contract_id]: { ...(s.contracts[c.contract_id] || {}), ...c } as Contract } }));
+  useApp.setState((s) => {
+    const prev = s.contracts[c.contract_id];
+    const next: Record<string, any> = prev ? { ...prev } : {};
+    for (const [k, v] of Object.entries(c)) {
+      if (v !== undefined) next[k] = v;
+    }
+    return { contracts: { ...s.contracts, [c.contract_id]: next as Contract } };
+  });
 }

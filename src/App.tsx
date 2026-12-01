@@ -6,6 +6,7 @@ import TradePanel from './components/TradePanel';
 import Positions from './components/Positions';
 import MarketPicker from './components/MarketPicker';
 import Reports from './components/Reports';
+import ContractDetail from './components/ContractDetail';
 import { IconTrade, IconPositions, IconReports, IconMoon, IconSun } from './components/Icons';
 
 function Toasts() {
@@ -76,6 +77,7 @@ export default function App() {
         <NavButtons />
       </nav>
       {pickerOpen && <MarketPicker />}
+      <ContractDetail />
       <Toasts />
     </div>
   );

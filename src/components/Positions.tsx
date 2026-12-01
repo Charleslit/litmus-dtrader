@@ -1,65 +1,331 @@
-import { useState } from 'react';
-import { useApp } from '../store';
+import { useEffect, useState } from 'react';
+import { useApp, type Contract } from '../store';
 import { sellContract } from '../hooks';
+import { refreshClosedContracts } from '../controller';
 import { TRADE_TYPES } from '../lib/tradeTypes';
+import { computeLimitProgress } from '../lib/tradeFocus';
 
 const TYPE_LABEL: Record<string, string> = Object.fromEntries(
-  TRADE_TYPES.flatMap((t) => t.sides.flatMap((s) => [[s.contractType, `${t.label} · ${s.label}`], ...(s.equalsType ? [[s.equalsType, `${t.label} · ${s.label} (eq)`]] : [])])),
+  TRADE_TYPES.flatMap((t) =>
+    t.sides.flatMap((s) => [
+      [s.contractType, `${t.label} · ${s.label}`],
+      ...(s.equalsType ? [[s.equalsType, `${t.label} · ${s.label} (eq)`]] : []),
+    ]),
+  ),
 );
+
+function fmtElapsed(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+function fmtShortTime(epoch?: number): string {
+  if (!epoch) return '';
+  return new Date(epoch * 1000).toLocaleTimeString('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
 
 export default function Positions() {
   const contracts = useApp((s) => s.contracts);
   const currency = useApp((s) => s.currency);
   const symbols = useApp((s) => s.symbols);
+  const currentSymbol = useApp((s) => s.symbol);
+  const selectedContractId = useApp((s) => s.selectedContractId);
+  const v2Context = useApp((s) => s.v2Context);
   const mode = useApp((s) => s.mode);
+  const focusContract = useApp((s) => s.focusContract);
+  const setInspectedContractId = useApp((s) => s.setInspectedContractId);
+
   const [tab, setTab] = useState<'open' | 'closed'>('open');
-  const all = Object.values(contracts).sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0));
-  const open = all.filter((c) => c.status === 'open' && !c.is_sold);
-  const closed = all.filter((c) => !(c.status === 'open' && !c.is_sold));
-  const list = tab === 'open' ? open : closed;
-  const total = (tab === 'open' ? open : closed).reduce((a, c) => a + (c.profit ?? 0), 0);
-  const name = (sym: string) => symbols.find((s) => s.underlying_symbol === sym)?.underlying_symbol_name || sym;
   const [selling, setSelling] = useState<number | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+
+  const all = Object.values(contracts);
+  const open = all
+    .filter((c) => c.status === 'open' && !c.is_sold)
+    .sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0));
+  const closed = all
+    .filter((c) => !(c.status === 'open' && !c.is_sold))
+    .sort(
+      (a, b) =>
+        (b.exit_tick_time ?? b.sell_time ?? b.date_start ?? 0) -
+        (a.exit_tick_time ?? a.sell_time ?? a.date_start ?? 0),
+    );
+
+  // 1-second clock while any open contract exists (drives countdown & hold timers)
+  useEffect(() => {
+    if (open.length === 0) return;
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [open.length]);
+
+  const list = tab === 'open' ? open : closed;
+  const total = list.reduce((a, c) => a + (c.profit ?? 0), 0);
+  const closedWins = closed.filter((c) => (c.profit ?? 0) >= 0).length;
+  const closedLosses = closed.length - closedWins;
+  const name = (sym: string) =>
+    symbols.find((s) => s.underlying_symbol === sym)?.underlying_symbol_name || sym;
+
+  const handleCardActivate = (c: Contract, live: boolean) => {
+    if (live) {
+      focusContract(c, { forceTimeframe: true });
+    } else {
+      focusContract(c, { inspect: true, forceTimeframe: true });
+    }
+  };
+
+  const handleRefreshClosed = async () => {
+    setRefreshing(true);
+    await refreshClosedContracts(50, 0).catch(() => 0);
+    setRefreshing(false);
+  };
+
+  const handleLoadOlder = async () => {
+    setLoadingMore(true);
+    await refreshClosedContracts(50, closed.length).catch(() => 0);
+    setLoadingMore(false);
+  };
 
   return (
     <aside className="panel" aria-label="Positions">
       <div className="pos-tabs">
-        <button className={`tab ${tab === 'open' ? 'on' : ''}`} onClick={() => setTab('open')}>Open {open.length}</button>
-        <button className={`tab ${tab === 'closed' ? 'on' : ''}`} onClick={() => setTab('closed')}>Closed {closed.length}</button>
+        <button className={`tab ${tab === 'open' ? 'on' : ''}`} onClick={() => setTab('open')}>
+          Open {open.length}
+        </button>
+        <button className={`tab ${tab === 'closed' ? 'on' : ''}`} onClick={() => setTab('closed')}>
+          Closed {closed.length}
+        </button>
       </div>
       <div className="panel-scroll">
-        {list.length > 0 && (
+        {tab === 'open' && list.length > 0 && (
           <div className="sum">
-            <span>Total profit/loss</span>
-            <b className={`num ${total >= 0 ? 'up-t' : 'down-t'}`}>{total >= 0 ? '+' : ''}{total.toFixed(2)} {currency}</b>
+            <span>Open P/L</span>
+            <b className={`num ${total >= 0 ? 'up-t' : 'down-t'}`}>
+              {total >= 0 ? '+' : ''}{total.toFixed(2)} {currency}
+            </b>
           </div>
         )}
-        {list.length === 0 && (
-          <div className="empty">{mode !== 'authed' ? 'Log in to see your positions.' : tab === 'open' ? 'No open positions.' : 'No closed trades this session.'}</div>
+        {tab === 'closed' && (
+          <div className="pos-closed-bar">
+            <div className="pos-closed-stats num">
+              {closed.length > 0 ? (
+                <>
+                  <span className="up-t">{closedWins}W</span>
+                  <span>/</span>
+                  <span className="down-t">{closedLosses}L</span>
+                  <span>·</span>
+                  <b className={total >= 0 ? 'up-t' : 'down-t'}>
+                    {total >= 0 ? '+' : ''}{total.toFixed(2)} {currency}
+                  </b>
+                </>
+              ) : (
+                <span>Settled history</span>
+              )}
+            </div>
+            <button
+              className="pos-mini-btn"
+              onClick={handleRefreshClosed}
+              disabled={refreshing || mode !== 'authed'}
+              title="Refresh closed trades from Deriv"
+            >
+              {refreshing ? '…' : '↻'}
+            </button>
+          </div>
         )}
+
+        {list.length === 0 && (
+          <div className="empty">
+            {mode !== 'authed'
+              ? 'Log in to see your positions.'
+              : tab === 'open'
+                ? 'No open positions.'
+                : 'No closed trades found.'}
+          </div>
+        )}
+
         {list.map((c) => {
           const pl = c.profit ?? 0;
+          const stake = c.buy_price ?? 0;
+          const roi = stake > 0 ? (pl / stake) * 100 : 0;
           const live = c.status === 'open' && !c.is_sold;
-          const prog = c.tick_count ? Math.min(100, ((c.tick_passed ?? 0) / c.tick_count) * 100) : null;
+          const isFocused = c.contract_id === selectedContractId;
+          const isOnChart = c.underlying === currentSymbol;
+          const tickProg = c.tick_count ? Math.min(100, ((c.tick_passed ?? 0) / c.tick_count) * 100) : null;
+          const limits = live ? computeLimitProgress(c) : null;
+          const v2Meta = v2Context?.tradesByContractId?.[String(c.contract_id)];
+
+          const entryStr = c.entry_spot_display_value ?? (c.entry_spot != null ? String(c.entry_spot) : null);
+          const curStr = live
+            ? c.current_spot_display_value ?? (c.current_spot != null ? String(c.current_spot) : null)
+            : c.exit_tick_display_value ?? (c.exit_tick != null ? String(c.exit_tick) : null);
+
+          let timeProg: number | null = null;
+          let timeLabel: string | null = null;
+          if (live && c.date_expiry && c.date_start && c.date_expiry > c.date_start) {
+            const totalDur = c.date_expiry - c.date_start;
+            const rem = Math.max(0, c.date_expiry - nowSec);
+            timeProg = Math.min(100, Math.max(0, ((totalDur - rem) / totalDur) * 100));
+            timeLabel = `${fmtElapsed(rem)} left`;
+          } else if (live && c.date_start) {
+            timeLabel = `Open ${fmtElapsed(nowSec - c.date_start)}`;
+          }
+
           return (
-            <div key={c.contract_id} className={`pos-card ${live ? '' : pl >= 0 ? 'win' : 'loss'}`}>
+            <div
+              key={c.contract_id}
+              role="button"
+              tabIndex={0}
+              className={`pos-card ${live ? '' : pl >= 0 ? 'win' : 'loss'}${isFocused ? ' is-focused' : ''}${isOnChart ? ' is-on-chart' : ''}`}
+              onClick={() => handleCardActivate(c, live)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleCardActivate(c, live);
+                }
+              }}
+              title={live ? 'Click to focus on chart' : 'Click to inspect & view on chart'}
+            >
               <div className="top">
-                <span>{TYPE_LABEL[c.contract_type] || c.contract_type}</span>
-                <span className={`pl num ${pl >= 0 ? 'up-t' : 'down-t'}`}>{pl >= 0 ? '+' : ''}{pl.toFixed(2)}</span>
+                <span className="pos-title-wrap">
+                  <span>{TYPE_LABEL[c.contract_type] || c.contract_type}</span>
+                  {c.multiplier && <span className="pos-chip pos-chip--mult">x{c.multiplier}</span>}
+                  {c.growth_rate != null && (
+                    <span className="pos-chip pos-chip--mult">{Math.round(c.growth_rate * 100)}%</span>
+                  )}
+                </span>
+                <span className={`pl num ${pl >= 0 ? 'up-t' : 'down-t'}`}>
+                  {pl >= 0 ? '+' : ''}{pl.toFixed(2)}
+                  {stake > 0 && <small className="pos-roi"> ({roi >= 0 ? '+' : ''}{roi.toFixed(0)}%)</small>}
+                </span>
               </div>
-              <div className="meta"><span>{name(c.underlying)}</span><span className="num">Stake {c.buy_price?.toFixed(2)}</span></div>
-              {live && prog != null && <div className="prog"><i style={{ width: `${prog}%` }} /></div>}
-              {live && c.tick_count != null && <div className="meta"><span>Ticks</span><span className="num">{c.tick_passed ?? 0}/{c.tick_count}</span></div>}
-              {!live && <div className="meta"><span>{c.status === 'sold' ? 'Closed early' : c.status === 'won' ? 'Won' : 'Lost'}</span><span className="num">#{c.contract_id}</span></div>}
-              {live && c.is_valid_to_sell ? (
-                <button className="close-btn" disabled={selling === c.contract_id}
-                  onClick={async () => { setSelling(c.contract_id); await sellContract(c.contract_id); setSelling(null); }}>
-                  {selling === c.contract_id ? 'Closing…' : `Close at ${c.bid_price?.toFixed(2) ?? '—'}`}
-                </button>
-              ) : null}
+
+              <div className="meta">
+                <span className="pos-sym">
+                  {isOnChart && <i className="pos-chart-dot" title="Shown on chart" />}
+                  {name(c.underlying)}
+                </span>
+                <span className="num">Stake {stake.toFixed(2)}</span>
+              </div>
+
+              {v2Meta && (
+                <div className="pos-v2-row">
+                  <span className="pos-chip pos-chip--v2">v2</span>
+                  {v2Meta.rideStep != null && <span className="pos-chip">Step {v2Meta.rideStep}</span>}
+                  {v2Meta.regime && <span className="pos-chip">{v2Meta.regime}</span>}
+                </div>
+              )}
+
+              {entryStr && (
+                <div className="pos-spots num">
+                  <span>Entry {entryStr}</span>
+                  {curStr && <span>→ {curStr}</span>}
+                </div>
+              )}
+
+              {live && limits && (limits.tpAmount != null || limits.slAmount != null) && (
+                <div className="pos-limits">
+                  {limits.progressPct != null && (
+                    <div className="pos-tp-bar" title="Position between Stop Loss and Take Profit">
+                      <div className="pos-tp-fill" style={{ width: `${limits.progressPct}%` }} />
+                    </div>
+                  )}
+                  <div className="meta num">
+                    <span className="down-t">
+                      {limits.slAmount != null ? `SL -${limits.slAmount.toFixed(2)}` : 'No SL'}
+                    </span>
+                    {c.commission != null && (
+                      <span className="pos-comm">Comm -{Math.abs(c.commission).toFixed(2)}</span>
+                    )}
+                    <span className="up-t">
+                      {limits.tpAmount != null ? `TP +${limits.tpAmount.toFixed(2)}` : 'No TP'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {live && tickProg != null && (
+                <>
+                  <div className="prog"><i style={{ width: `${tickProg}%` }} /></div>
+                  <div className="meta">
+                    <span>Ticks</span>
+                    <span className="num">{c.tick_passed ?? 0}/{c.tick_count}</span>
+                  </div>
+                </>
+              )}
+
+              {live && tickProg == null && timeLabel && (
+                <>
+                  {timeProg != null && <div className="prog"><i style={{ width: `${timeProg}%` }} /></div>}
+                  <div className="meta">
+                    <span>{c.date_expiry ? 'Expiry' : 'Duration'}</span>
+                    <span className="num">{timeLabel}</span>
+                  </div>
+                </>
+              )}
+
+              {!live && (
+                <div className="meta">
+                  <span className={pl >= 0 ? 'up-t' : 'down-t'}>
+                    {c.status === 'sold' ? 'Closed early' : pl >= 0 ? 'Won' : 'Lost'}
+                  </span>
+                  <span className="num">
+                    {fmtShortTime(c.exit_tick_time ?? c.sell_time ?? c.date_start)} · #{c.contract_id}
+                  </span>
+                </div>
+              )}
+
+              {live && (
+                <div className="pos-actions">
+                  <button
+                    className="pos-inspect-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setInspectedContractId(c.contract_id);
+                    }}
+                  >
+                    Details
+                  </button>
+                  {c.is_valid_to_sell ? (
+                    <button
+                      className="close-btn"
+                      disabled={selling === c.contract_id}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        setSelling(c.contract_id);
+                        await sellContract(c.contract_id);
+                        setSelling(null);
+                      }}
+                    >
+                      {selling === c.contract_id ? 'Closing…' : `Close at ${c.bid_price?.toFixed(2) ?? '—'}`}
+                    </button>
+                  ) : c.validation_error ? (
+                    <span className="pos-val-err" title={c.validation_error}>Resale locked</span>
+                  ) : null}
+                </div>
+              )}
             </div>
           );
         })}
+
+        {tab === 'closed' && closed.length >= 50 && mode === 'authed' && (
+          <button
+            className="pos-load-more"
+            disabled={loadingMore}
+            onClick={handleLoadOlder}
+          >
+            {loadingMore ? 'Loading…' : 'Load older trades'}
+          </button>
+        )}
       </div>
     </aside>
   );

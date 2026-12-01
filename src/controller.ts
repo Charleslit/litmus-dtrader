@@ -1,12 +1,22 @@
 /**
  * Session controller: one place where injected credentials become a socket.
  */
-import { DerivWs, PUBLIC_WS_URL } from './lib/derivWs';
-import { listenForSim } from './sim';
+import { DerivWs, PUBLIC_WS_URL, type WsStatus } from './lib/derivWs';
+import { listenForSim, simActive } from './sim';
 import { listAccounts, mintOtpUrl, completeOAuthIfReturning, type OptionsAccount } from './lib/session';
 import { parseBridgeMessage, stripSecrets, classifyToken, type LaunchConfig, isDemoAccount } from './lib/config';
 import { resolveTradeTypeId } from './lib/tradeTypes';
-import { useApp, toast, upsertContract, type Contract } from './store';
+import { isChartKind, parseSymbolFromShortcode } from './lib/tradeFocus';
+import {
+  useApp,
+  toast,
+  upsertContract,
+  type AppState,
+  type Contract,
+  type LimitOrder,
+  type LimitOrderLevel,
+  type TickStreamPoint,
+} from './store';
 
 interface Creds {
   token: string | null;
@@ -18,6 +28,7 @@ interface Creds {
 let creds: Creds = { token: null, appId: null, accountId: null, wsUrl: null };
 const usedOtpUrls = new Set<string>();
 let authSeq = 0;
+let autoFocusedSeq = 0;
 let cleanupStreams: (() => void)[] = [];
 
 const SS_KEY = 'ldt_auth';
@@ -60,6 +71,188 @@ function restAppId(): string | null {
   return classifyToken(creds.token) === 'pat' ? useApp.getState().patAppId : creds.appId;
 }
 
+// --------------------------------------------------------------- contract mapping
+
+function optNum(v: unknown): number | undefined {
+  if (v == null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function optStr(v: unknown): string | undefined {
+  if (v == null) return undefined;
+  const s = String(v);
+  return s !== '' ? s : undefined;
+}
+
+function mapLimitOrderLevel(lv: any): LimitOrderLevel | undefined {
+  if (!lv || typeof lv !== 'object') return undefined;
+  const order_amount = optNum(lv.order_amount);
+  const value = optStr(lv.value);
+  const display_name = typeof lv.display_name === 'string' ? lv.display_name : undefined;
+  if (order_amount === undefined && value === undefined && display_name === undefined) return undefined;
+  return { order_amount, value, display_name };
+}
+
+function mapLimitOrder(lo: any): LimitOrder | undefined {
+  if (!lo || typeof lo !== 'object') return undefined;
+  const out: LimitOrder = {};
+  const take_profit = mapLimitOrderLevel(lo.take_profit);
+  const stop_loss = mapLimitOrderLevel(lo.stop_loss);
+  const stop_out = mapLimitOrderLevel(lo.stop_out);
+  if (take_profit) out.take_profit = take_profit;
+  if (stop_loss) out.stop_loss = stop_loss;
+  if (stop_out) out.stop_out = stop_out;
+  return out;
+}
+
+function mapTickStream(raw: any): TickStreamPoint[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const out: TickStreamPoint[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const epoch = optNum(item.epoch);
+    const tick = optNum(item.tick);
+    if (epoch === undefined || tick === undefined) continue;
+    out.push({
+      epoch,
+      tick,
+      tick_display_value: optStr(item.tick_display_value),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+function mapOpenContract(p: any): Contract {
+  const shortcode = optStr(p.shortcode);
+  const underlying = p.underlying_symbol || p.underlying || parseSymbolFromShortcode(shortcode) || '';
+  return {
+    contract_id: Number(p.contract_id),
+    contract_type: p.contract_type || (shortcode ? shortcode.split('_')[0] : ''),
+    underlying,
+    display_name: p.display_name,
+    buy_price: Number(p.buy_price),
+    payout: optNum(p.payout),
+    bid_price: optNum(p.bid_price),
+    profit: optNum(p.profit),
+    profit_percentage: optNum(p.profit_percentage),
+    status: p.status,
+    is_sold: p.is_sold != null ? Number(p.is_sold) : undefined,
+    is_valid_to_sell: p.is_valid_to_sell != null ? Number(p.is_valid_to_sell) : undefined,
+    entry_spot: optNum(p.entry_spot) ?? optNum(p.entry_tick),
+    entry_tick_time: optNum(p.entry_tick_time) ?? optNum(p.entry_spot_time),
+    exit_tick: optNum(p.exit_tick) ?? optNum(p.exit_spot),
+    exit_tick_time: optNum(p.exit_tick_time) ?? optNum(p.exit_spot_time),
+    current_spot: optNum(p.current_spot),
+    date_start: optNum(p.date_start),
+    date_expiry: optNum(p.date_expiry),
+    barrier: optStr(p.barrier),
+    high_barrier: optStr(p.high_barrier),
+    low_barrier: optStr(p.low_barrier),
+    tick_count: optNum(p.tick_count),
+    tick_passed: optNum(p.tick_passed),
+    longcode: p.longcode,
+    currency: p.currency,
+    transaction_ids: p.transaction_ids,
+    multiplier: optNum(p.multiplier),
+    commission: optNum(p.commission),
+    growth_rate: optNum(p.growth_rate),
+    shortcode,
+    sell_price: optNum(p.sell_price),
+    sell_time: optNum(p.sell_time),
+    date_settlement: optNum(p.date_settlement),
+    limit_order: mapLimitOrder(p.limit_order),
+    entry_spot_display_value: optStr(p.entry_spot_display_value ?? p.entry_tick_display_value),
+    current_spot_display_value: optStr(p.current_spot_display_value),
+    exit_tick_display_value: optStr(p.exit_tick_display_value ?? p.exit_spot_display_value),
+    current_spot_time: optNum(p.current_spot_time),
+    tick_stream: mapTickStream(p.tick_stream),
+    current_spot_high_barrier: optStr(p.current_spot_high_barrier),
+    current_spot_low_barrier: optStr(p.current_spot_low_barrier),
+    tick_size_barrier: optNum(p.tick_size_barrier),
+    cancellation:
+      p.cancellation && typeof p.cancellation === 'object'
+        ? {
+            ask_price: optNum(p.cancellation.ask_price),
+            date_expiry: optNum(p.cancellation.date_expiry),
+          }
+        : undefined,
+    validation_error: typeof p.validation_error === 'string' ? p.validation_error : undefined,
+    is_expired: p.is_expired != null ? Number(p.is_expired) : undefined,
+    is_settleable: p.is_settleable != null ? Number(p.is_settleable) : undefined,
+    audit_details: p.audit_details && typeof p.audit_details === 'object' ? p.audit_details : undefined,
+  };
+}
+
+function inferTickCountFromShortcode(shortcode?: string): number | undefined {
+  if (!shortcode) return undefined;
+  const m = /_(\d+)T(?:_|$)/.exec(shortcode);
+  return m ? Number(m[1]) : undefined;
+}
+
+function mapPortfolioItem(item: any): Contract | null {
+  const contractId = optNum(item?.contract_id);
+  if (contractId === undefined) return null;
+  const shortcode = optStr(item.shortcode);
+  const underlying = item.underlying_symbol || item.symbol || item.underlying || parseSymbolFromShortcode(shortcode) || '';
+  const st = useApp.getState();
+  const displayName = st.symbols.find((s) => s.underlying_symbol === underlying)?.underlying_symbol_name;
+  return {
+    contract_id: contractId,
+    contract_type: item.contract_type || (shortcode ? shortcode.split('_')[0] : ''),
+    underlying,
+    display_name: displayName,
+    buy_price: Number(item.buy_price ?? 0),
+    payout: optNum(item.payout),
+    status: 'open',
+    is_sold: 0,
+    date_start: optNum(item.date_start) ?? optNum(item.purchase_time),
+    date_expiry: optNum(item.expiry_time) ?? optNum(item.date_expiry),
+    tick_count: optNum(item.tick_count) ?? inferTickCountFromShortcode(shortcode),
+    shortcode,
+    longcode: item.longcode,
+    currency: item.currency || st.currency,
+    transaction_ids: item.transaction_id != null ? { buy: Number(item.transaction_id) } : undefined,
+  };
+}
+
+function mapProfitTableRow(r: any): Contract | null {
+  const contractId = optNum(r?.contract_id);
+  if (contractId === undefined) return null;
+  const shortcode = optStr(r.shortcode);
+  const underlying = r.underlying_symbol || r.underlying || parseSymbolFromShortcode(shortcode) || '';
+  const buyPrice = Number(r.buy_price ?? 0);
+  const sellPrice = optNum(r.sell_price);
+  const profit = sellPrice !== undefined ? Number((sellPrice - buyPrice).toFixed(8)) : undefined;
+  const profitPct = profit !== undefined && buyPrice > 0 ? Number(((profit / buyPrice) * 100).toFixed(2)) : undefined;
+  const status = profit === undefined ? 'sold' : profit > 0 ? 'won' : profit < 0 ? 'lost' : 'sold';
+  const sellTime = optNum(r.sell_time);
+  const st = useApp.getState();
+  const displayName = st.symbols.find((s) => s.underlying_symbol === underlying)?.underlying_symbol_name;
+  return {
+    contract_id: contractId,
+    contract_type: r.contract_type || (shortcode ? shortcode.split('_')[0] : ''),
+    underlying,
+    display_name: displayName,
+    buy_price: buyPrice,
+    payout: optNum(r.payout),
+    sell_price: sellPrice,
+    sell_time: sellTime,
+    exit_tick_time: sellTime,
+    profit,
+    profit_percentage: profitPct,
+    status,
+    is_sold: 1,
+    is_valid_to_sell: 0,
+    date_start: optNum(r.purchase_time),
+    tick_count: inferTickCountFromShortcode(shortcode),
+    shortcode,
+    longcode: r.longcode,
+    currency: st.currency,
+    transaction_ids: r.transaction_id != null ? { buy: Number(r.transaction_id) } : undefined,
+  };
+}
+
 // --------------------------------------------------------------- host bridge
 
 export function postToHost(msg: Record<string, unknown>) {
@@ -71,8 +264,100 @@ export function postToHost(msg: Record<string, unknown>) {
   }
 }
 
+function emitContractUpdate(c: Contract, raw?: any) {
+  const profit = Number(c.profit ?? 0);
+  const cur = c.currency || useApp.getState().currency;
+  const duration =
+    c.tick_count != null
+      ? c.tick_count
+      : c.date_start != null && c.date_expiry != null && c.date_expiry > c.date_start
+        ? c.date_expiry - c.date_start
+        : undefined;
+  postToHost({
+    type: 'CONTRACT_UPDATE',
+    contract_id: c.contract_id,
+    status: profit >= 0 ? 'won' : 'lost',
+    profit,
+    payout: Number(c.payout || 0),
+    buy_transaction_id: c.transaction_ids?.buy,
+    sell_transaction_id: c.transaction_ids?.sell,
+    // The host replaces its row with this message: send the whole contract, not just the result.
+    buy_price: Number(c.buy_price),
+    sell_price: c.sell_price != null ? Number(c.sell_price) : undefined,
+    contract_type: c.contract_type,
+    underlying: c.underlying,
+    display_name: c.display_name,
+    currency: cur,
+    date_start: c.date_start,
+    entry_tick_display_value:
+      raw?.entry_tick_display_value ??
+      raw?.entry_spot_display_value ??
+      c.entry_spot_display_value ??
+      (raw?.entry_tick ?? raw?.entry_spot ?? c.entry_spot)?.toString(),
+    entry_tick_time: c.entry_tick_time,
+    exit_tick_display_value:
+      raw?.exit_tick_display_value ??
+      raw?.exit_spot_display_value ??
+      c.exit_tick_display_value ??
+      (raw?.exit_tick ?? raw?.exit_spot ?? c.exit_tick)?.toString(),
+    exit_tick_time: c.exit_tick_time,
+    shortcode: c.shortcode,
+    longcode: c.longcode,
+    multiplier: c.multiplier,
+    limit_order: c.limit_order,
+    duration,
+  });
+}
+
+function handleHostFocus(d: Record<string, any>) {
+  const st = useApp.getState();
+  const rawCid = d.contractId ?? d.contract_id;
+  const cid = rawCid != null && rawCid !== '' ? Number(rawCid) : NaN;
+  const inspect = Boolean(d.inspect);
+
+  if (Number.isFinite(cid) && st.contracts[cid]) {
+    st.focusContract(st.contracts[cid], { inspect, forceTimeframe: true });
+    const extra: Partial<AppState> = {};
+    if (isChartKind(d.chartKind)) extra.chartKind = d.chartKind;
+    const iv = optNum(d.chartInterval);
+    if (iv !== undefined && iv >= 0) extra.chartInterval = iv;
+    if (Object.keys(extra).length) useApp.setState(extra);
+    return;
+  }
+
+  if (typeof d.symbol === 'string' && d.symbol.trim()) {
+    const patch: Partial<AppState> = {
+      symbol: d.symbol.trim(),
+      proposals: {},
+    };
+    if (isChartKind(d.chartKind)) patch.chartKind = d.chartKind;
+    const iv = optNum(d.chartInterval);
+    if (iv !== undefined && iv >= 0) patch.chartInterval = iv;
+    if (st.panel === 'reports') patch.panel = 'positions';
+    useApp.setState(patch);
+  }
+
+  if (Number.isFinite(cid) && cid > 0 && st.mode === 'authed' && st.api) {
+    void fetchContractSnapshot(cid).then((c) => {
+      if (c) useApp.getState().focusContract(c, { inspect, forceTimeframe: true });
+    });
+  }
+}
+
 function listenForHostAuth() {
   window.addEventListener('message', (ev) => {
+    const d = ev.data as Record<string, any> | null;
+    if (d && typeof d === 'object') {
+      if (d.type === 'deriv:dtrader:focus') {
+        handleHostFocus(d);
+        return;
+      }
+      if (d.type === 'deriv:dtrader:engine-context') {
+        useApp.getState().setV2Context(d.context || null);
+        return;
+      }
+    }
+
     const auth = parseBridgeMessage(ev.data);
     if (!auth) return;
     // Hosts flood the same payload ~10x; act only when something new arrives.
@@ -186,8 +471,17 @@ export async function authenticate(input: Creds, opts: { remember?: boolean } = 
       /* ignore */
     }
     const acc = useApp.getState().accounts.find((a) => a.account_id === creds.accountId);
-    useApp.setState({ accountId: creds.accountId, currency: acc?.currency || useApp.getState().currency, contracts: {} });
-    startAccountStreams(api);
+    watched.clear();
+    notifiedContracts.clear();
+    useApp.setState({
+      accountId: creds.accountId,
+      currency: acc?.currency || useApp.getState().currency,
+      contracts: {},
+      selectedContractId: null,
+      inspectedContractId: null,
+      closedHistoryLoaded: false,
+    });
+    startAccountStreams(api, seq);
   } catch (e: any) {
     if (seq !== authSeq) return;
     useApp.setState({ authError: e?.message || String(e) });
@@ -203,66 +497,159 @@ export async function authenticate(input: Creds, opts: { remember?: boolean } = 
   }
 }
 
-function startAccountStreams(api: DerivWs) {
+async function syncPortfolio(api: DerivWs): Promise<Contract[]> {
+  try {
+    const m: any = await api.send({ portfolio: 1 });
+    if (useApp.getState().api !== api) return [];
+    const list: any[] = m?.portfolio?.contracts || [];
+    const prelim: Contract[] = [];
+    for (const item of list) {
+      const mapped = mapPortfolioItem(item);
+      if (mapped) prelim.push(mapped);
+    }
+    if (prelim.length) {
+      useApp.getState().mergeContracts(prelim, true);
+    }
+    for (const item of list) {
+      const cid = optNum(item?.contract_id);
+      if (cid !== undefined) watchContract(api, cid);
+    }
+    return prelim;
+  } catch {
+    return [];
+  }
+}
+
+async function hydrateClosedContracts(api: DerivWs, limit = 50, offset = 0): Promise<number> {
+  if (simActive()) return 0;
+  const m: any = await api.send({ profit_table: 1, description: 1, sort: 'DESC', limit, offset });
+  if (useApp.getState().api !== api) return 0;
+  const txns: any[] = m?.profit_table?.transactions || [];
+  const rows = txns.map(mapProfitTableRow).filter((c): c is Contract => c !== null);
+  useApp.getState().mergeContracts(rows, true);
+  useApp.setState({ closedHistoryLoaded: true });
+  return rows.length;
+}
+
+export async function refreshClosedContracts(limit = 50, offset = 0): Promise<number> {
+  if (simActive()) return 0;
+  const st = useApp.getState();
+  if (st.mode !== 'authed' || !st.api) return 0;
+  try {
+    return await hydrateClosedContracts(st.api, limit, offset);
+  } catch {
+    return 0;
+  }
+}
+
+export async function fetchContractSnapshot(contractId: number): Promise<Contract | null> {
+  const api = useApp.getState().api;
+  if (!api) return null;
+  try {
+    const m: any = await api.send({ proposal_open_contract: 1, contract_id: contractId });
+    const p = m?.proposal_open_contract;
+    if (!p?.contract_id) return null;
+    const c = mapOpenContract(p);
+    upsertContract(c);
+    return useApp.getState().contracts[c.contract_id] ?? c;
+  } catch {
+    return null;
+  }
+}
+
+function startAccountStreams(api: DerivWs, seq: number) {
   cleanupStreams.push(
     api.subscribe({ balance: 1 }, (m) => {
       const b = m.balance;
-      if (b && typeof b.balance === 'number') {
-        useApp.setState({ balance: b.balance, currency: b.currency || useApp.getState().currency, accountId: b.loginid || useApp.getState().accountId });
+      const bal = optNum(b?.balance);
+      if (b && bal !== undefined) {
+        const currency = b.currency || useApp.getState().currency;
+        const accountId = b.loginid || useApp.getState().accountId;
+        useApp.setState({ balance: bal, currency, accountId });
+        postToHost({
+          type: 'BALANCE_UPDATE',
+          balance: bal,
+          currency,
+          account_id: accountId,
+        });
       }
     }),
   );
-  // Reattach to contracts already open on this account (e.g. after reload).
-  api
-    .send({ portfolio: 1 })
-    .then((m: any) => {
-      for (const c of m?.portfolio?.contracts || []) watchContract(api, c.contract_id);
-    })
-    .catch(() => undefined);
+
+  // Live transaction stream: catches server-placed (e.g. MasterEngine v2) buys and fast settlements.
+  cleanupStreams.push(
+    api.subscribe({ transaction: 1 }, (m) => {
+      const tx = m.transaction;
+      if (!tx) return;
+      const cid = optNum(tx.contract_id);
+      if (cid === undefined || cid <= 0) return;
+      if (tx.action === 'buy') {
+        watchContract(api, cid);
+      } else if (tx.action === 'sell') {
+        if (!watched.has(String(cid)) && !notifiedContracts.has(cid)) {
+          void fetchContractSnapshot(cid).then((c) => {
+            if (!c) return;
+            const done = Boolean(c.is_sold) || (Boolean(c.status) && c.status !== 'open');
+            if (done && !notifiedContracts.has(c.contract_id)) {
+              notifiedContracts.add(c.contract_id);
+              emitContractUpdate(c);
+            }
+          });
+        }
+      }
+    }),
+  );
+
+  // Auto re-sync portfolio whenever the trading socket reconnects.
+  let prevStatus: WsStatus = api.status;
+  cleanupStreams.push(
+    api.onStatus((next) => {
+      const reconnected = prevStatus !== 'open' && next === 'open';
+      prevStatus = next;
+      if (reconnected && useApp.getState().api === api) {
+        void syncPortfolio(api);
+      }
+    }),
+  );
+
+  // Reattach to open contracts, optionally auto-focus newest open trade, and hydrate closed history.
+  void syncPortfolio(api).then((openContracts) => {
+    if (seq !== authSeq || useApp.getState().api !== api) return;
+    if (simActive()) return;
+    if (autoFocusedSeq === seq) return;
+    const st = useApp.getState();
+    if (st.userPickedSymbol) return;
+    const validOpen = openContracts.filter((c) => Boolean(c.underlying));
+    if (!validOpen.length) return;
+    const currentHasOpen = validOpen.some((c) => c.underlying === st.symbol);
+    if (!currentHasOpen) {
+      const newestOpen = validOpen
+        .slice()
+        .sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0) || b.contract_id - a.contract_id)[0];
+      autoFocusedSeq = seq;
+      st.focusContract(newestOpen);
+    }
+  });
+
+  if (!simActive()) {
+    void hydrateClosedContracts(api, 50, 0).catch(() => undefined);
+  }
 }
 
 const watched = new Set<string>();
+const notifiedContracts = new Set<number>();
 export function watchContract(api: DerivWs, contractId: number) {
   const key = `${contractId}`;
   if (watched.has(key)) return;
   watched.add(key);
-  let notified = false;
   const stop = api.subscribe({ proposal_open_contract: 1, contract_id: contractId }, (m) => {
     const p = m.proposal_open_contract;
     if (!p?.contract_id) return;
-    const c: Partial<Contract> & { contract_id: number } = {
-      contract_id: p.contract_id,
-      contract_type: p.contract_type,
-      underlying: p.underlying_symbol || p.underlying,
-      display_name: p.display_name,
-      buy_price: Number(p.buy_price),
-      payout: p.payout != null ? Number(p.payout) : undefined,
-      bid_price: p.bid_price != null ? Number(p.bid_price) : undefined,
-      profit: p.profit != null ? Number(p.profit) : undefined,
-      profit_percentage: p.profit_percentage != null ? Number(p.profit_percentage) : undefined,
-      status: p.status,
-      is_sold: p.is_sold,
-      is_valid_to_sell: p.is_valid_to_sell,
-      entry_spot: p.entry_spot != null ? Number(p.entry_spot) : p.entry_tick != null ? Number(p.entry_tick) : undefined,
-      entry_tick_time: p.entry_tick_time ?? p.entry_spot_time,
-      exit_tick: p.exit_tick != null ? Number(p.exit_tick) : p.exit_spot != null ? Number(p.exit_spot) : undefined,
-      exit_tick_time: p.exit_tick_time ?? p.exit_spot_time,
-      current_spot: p.current_spot != null ? Number(p.current_spot) : undefined,
-      date_start: p.date_start,
-      date_expiry: p.date_expiry,
-      barrier: p.barrier,
-      high_barrier: p.high_barrier,
-      low_barrier: p.low_barrier,
-      tick_count: p.tick_count,
-      tick_passed: p.tick_passed,
-      longcode: p.longcode,
-      currency: p.currency,
-      transaction_ids: p.transaction_ids,
-    };
+    const c = mapOpenContract(p);
     upsertContract(c);
-    const done = p.is_sold || (p.status && p.status !== 'open');
-    if (done && !notified) {
-      notified = true;
+    const done = Boolean(p.is_sold) || (Boolean(p.status) && p.status !== 'open');
+    if (done && !notifiedContracts.has(c.contract_id)) {
+      notifiedContracts.add(c.contract_id);
       const profit = Number(p.profit || 0);
       const cur = p.currency || useApp.getState().currency;
       toast({
@@ -270,29 +657,7 @@ export function watchContract(api: DerivWs, contractId: number) {
         title: profit >= 0 ? `Won +${profit.toFixed(2)} ${cur}` : `Lost ${profit.toFixed(2)} ${cur}`,
         body: p.display_name || p.underlying_symbol,
       });
-      postToHost({
-        type: 'CONTRACT_UPDATE',
-        contract_id: p.contract_id,
-        status: profit >= 0 ? 'won' : 'lost',
-        profit,
-        payout: Number(p.payout || 0),
-        buy_transaction_id: p.transaction_ids?.buy,
-        sell_transaction_id: p.transaction_ids?.sell,
-        // The host replaces its row with this message: send the whole contract, not just the result.
-        buy_price: Number(p.buy_price),
-        sell_price: p.sell_price != null ? Number(p.sell_price) : undefined,
-        contract_type: p.contract_type,
-        underlying: p.underlying_symbol || p.underlying,
-        display_name: p.display_name,
-        currency: cur,
-        date_start: p.date_start,
-        entry_tick_display_value: p.entry_tick_display_value ?? p.entry_spot_display_value ?? (p.entry_tick ?? p.entry_spot)?.toString(),
-        entry_tick_time: p.entry_tick_time ?? p.entry_spot_time,
-        exit_tick_display_value: p.exit_tick_display_value ?? p.exit_spot_display_value ?? (p.exit_tick ?? p.exit_spot)?.toString(),
-        exit_tick_time: p.exit_tick_time ?? p.exit_spot_time,
-        shortcode: p.shortcode,
-        longcode: p.longcode,
-      });
+      emitContractUpdate(c, p);
       window.setTimeout(() => {
         stop();
         watched.delete(key);
@@ -309,6 +674,7 @@ export async function switchAccount(accountId: string) {
     return;
   }
   watched.clear();
+  notifiedContracts.clear();
   useApp.setState({ balance: null });
   await authenticate({ token: creds.token, appId: creds.appId, accountId, wsUrl: null });
   creds.wsUrl = null;
@@ -324,7 +690,17 @@ export async function logout() {
     /* ignore */
   }
   watched.clear();
-  useApp.setState({ accounts: [], accountId: null, balance: null, contracts: {}, authError: null });
+  notifiedContracts.clear();
+  useApp.setState({
+    accounts: [],
+    accountId: null,
+    balance: null,
+    contracts: {},
+    selectedContractId: null,
+    inspectedContractId: null,
+    closedHistoryLoaded: false,
+    authError: null,
+  });
   await startPublic();
 }
 

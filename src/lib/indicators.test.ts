@@ -74,21 +74,34 @@ describe('smartRead', () => {
 });
 
 describe('scoreSmartRead', () => {
-  it('scores a steady climb as right for both settle rules', () => {
+  it('scores a steady climb as right for both settle rules using non-overlapping windows', () => {
     const c = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2 + (i % 2 ? 0.1 : -0.1));
     const h = c.map((x) => x + 0.3);
     const l = c.map((x) => x - 0.3);
     const e = scoreSmartRead(h, l, c, 3, 100, 'endpoint');
-    expect(e.calls).toBeGreaterThan(50);
+    expect(e.calls).toBeGreaterThan(20);
+    expect(e.calls).toBeLessThanOrEqual(Math.ceil(100 / 3) + 1);
     expect(e.right / e.calls).toBeGreaterThan(0.9);
     const a = scoreSmartRead(h, l, c, 5, 100, 'asian');
+    expect(a.calls).toBeGreaterThan(10);
+    expect(a.calls).toBeLessThanOrEqual(Math.ceil(100 / 5) + 1);
     expect(a.right / a.calls).toBeGreaterThan(0.9);
     // Zig-zag climb: never 3 rises in a row, so Only Ups never wins; a clean climb always does.
     const zz = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2 + (i % 2 ? 0.3 : -0.3));
     expect(scoreSmartRead(zz.map((x) => x + 0.5), zz.map((x) => x - 0.5), zz, 3, 100, 'runs').right).toBe(0);
     const clean = Array.from({ length: 200 }, (_, i) => 100 + i * 0.2);
     const r = scoreSmartRead(clean.map((x) => x + 0.3), clean.map((x) => x - 0.3), clean, 3, 100, 'runs');
-    expect(r.calls).toBeGreaterThan(50);
+    expect(r.calls).toBeGreaterThan(20);
+    expect(r.calls).toBeLessThanOrEqual(Math.ceil(100 / 3) + 1);
     expect(r.right).toBe(r.calls);
+  });
+
+  it('steps by ahead so longer horizons never inflate sample size with overlapping windows', () => {
+    const clean = Array.from({ length: 300 }, (_, i) => 100 + i * 0.2);
+    const h = clean.map((x) => x + 0.3);
+    const l = clean.map((x) => x - 0.3);
+    const res = scoreSmartRead(h, l, clean, 10, 100, 'endpoint');
+    expect(res.calls).toBeLessThanOrEqual(11);
+    expect(res.calls).toBeGreaterThanOrEqual(9);
   });
 });

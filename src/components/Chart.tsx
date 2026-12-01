@@ -3,12 +3,15 @@ import {
   createChart, ColorType, LineStyle, CrosshairMode,
   type IChartApi, type ISeriesApi, type IPriceLine, type UTCTimestamp, type SeriesMarker, type Time,
 } from 'lightweight-charts';
-import { useApp } from '../store';
-import { useIsMobile, useTradeType } from '../hooks';
+import { useApp, type Contract } from '../store';
+import { sellContract, useIsMobile, useTradeType } from '../hooks';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
+import { computeLimitProgress, type ChartKind } from '../lib/tradeFocus';
+import { TradeZonesPrimitive, type ClosedTradeRayData } from './TradeZonesPrimitive';
 import { bollinger, describeTrend, ema, rsi, sma, scoreSmartRead, smartRead, supportResistance, trendChannel } from '../lib/indicators';
+import './ChartOverlays.css';
 
 /** Indicators and smart (automatic) drawings, toggled from the chart toolbar. */
 type Studies = { sma: boolean; ema: boolean; bb: boolean; rsi: boolean; sr: boolean; channel: boolean; read: boolean };
@@ -30,13 +33,43 @@ function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-type Kind = 'area' | 'candles' | 'hollow' | 'ohlc';
+type Kind = ChartKind;
 const BAR_KINDS: Kind[] = ['candles', 'hollow', 'ohlc'];
 const isBarKind = (k: Kind) => BAR_KINDS.includes(k);
+const QUICK_TFS: [number, string][] = [[0, '1t'], [60, '1m'], [300, '5m'], [900, '15m'], [3600, '1h']];
 const INTERVALS: [number, string][] = [
   [0, '1 tick'], [60, '1 min'], [120, '2 min'], [180, '3 min'], [300, '5 min'], [600, '10 min'], [900, '15 min'],
   [1800, '30 min'], [3600, '1 hour'], [7200, '2 hours'], [14400, '4 hours'], [28800, '8 hours'], [86400, '1 day'],
 ];
+
+function isBullishContract(ct: string): boolean {
+  return /^(CALL|MULTUP|ASIANU|TURBOSLONG|VANILLALONGCALL|RUNHIGH|TICKHIGH|ONETOUCH)/i.test(ct);
+}
+function isBearishContract(ct: string): boolean {
+  return /^(PUT|MULTDOWN|ASIAND|TURBOSSHORT|VANILLALONGPUT|RUNLOW|TICKLOW|NOTOUCH)/i.test(ct);
+}
+function shortContractTag(c: Contract): string {
+  const ct = String(c.contract_type || '').toUpperCase();
+  if (ct === 'MULTUP') return `MULT↑${c.multiplier ? ` x${c.multiplier}` : ''}`;
+  if (ct === 'MULTDOWN') return `MULT↓${c.multiplier ? ` x${c.multiplier}` : ''}`;
+  if (ct === 'CALL' || ct === 'CALLE') return 'RISE';
+  if (ct === 'PUT' || ct === 'PUTE') return 'FALL';
+  if (ct === 'ASIANU') return 'ASIAN↑';
+  if (ct === 'ASIAND') return 'ASIAN↓';
+  if (ct === 'DIGITOVER') return `OVER${c.barrier ? `@${c.barrier}` : ''}`;
+  if (ct === 'DIGITUNDER') return `UNDER${c.barrier ? `@${c.barrier}` : ''}`;
+  if (ct === 'DIGITEVEN') return 'EVEN';
+  if (ct === 'DIGITODD') return 'ODD';
+  return ct;
+}
+function fmtHudTimer(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, '0')}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
 
 function loadPref<T>(k: string, d: T): T {
   try {
@@ -97,6 +130,10 @@ export default function Chart() {
   const rsiChart = useRef<IChartApi | null>(null);
   const rsiSeries = useRef<ISeriesApi<'Line'> | null>(null);
   const pendingPoint = useRef<{ time: number; price: number } | null>(null);
+  const zonesPrim = useRef<TradeZonesPrimitive | null>(null);
+  const zonesSeries = useRef<ISeriesApi<any> | null>(null);
+  const activeLimitPrices = useRef<number[]>([]);
+  const seriesSyncRef = useRef<{ key: string; len: number; lastTime: number }>({ key: '', len: 0, lastTime: 0 });
   // Phones: S/R levels stay as lines but drop their axis tags, which stack over the live price.
   const phone = useIsMobile();
   const [studies, setStudies] = useState<Studies>(() => ({ ...NO_STUDIES, ...loadPref<Partial<Studies>>('ldt_chart_studies', {}) }));
@@ -104,8 +141,19 @@ export default function Chart() {
   const [drawMode, setDrawMode] = useState<null | 'h' | 't'>(null);
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [trendLabel, setTrendLabel] = useState<string | null>(null);
-  const [kind, setKind] = useState<Kind>(() => loadPref('ldt_chart_kind', 'area'));
-  const [interval, setIntervalSec] = useState<number>(() => loadPref('ldt_chart_iv', 0));
+  const [fitLimits, setFitLimits] = useState(true);
+  const [hudNow, setHudNow] = useState(() => Math.floor(Date.now() / 1000));
+  const [hudClosing, setHudClosing] = useState(false);
+  const kind = useApp((s) => s.chartKind);
+  const interval = useApp((s) => s.chartInterval);
+  const setKind = useApp((s) => s.setChartKind);
+  const setIntervalSec = useApp((s) => s.setChartInterval);
+  const selectedContractId = useApp((s) => s.selectedContractId);
+  const focusContract = useApp((s) => s.focusContract);
+  const setInspectedContractId = useApp((s) => s.setInspectedContractId);
+  const v2Context = useApp((s) => s.v2Context);
+  const symbols = useApp((s) => s.symbols);
+  const currency = useApp((s) => s.currency);
   const [bars, setBars] = useState<{ time: number; open: number; high: number; low: number; close: number }[]>([]);
   const theme = useApp((s) => s.theme);
   const ticks = useApp((s) => s.ticks);
@@ -123,12 +171,11 @@ export default function Chart() {
   const barKind = isBarKind(kind);
   const gran = barKind && interval === 0 ? 60 : interval;
   useEffect(() => {
-    if (barKind && interval === 0) setIntervalSec(60);
-  }, [barKind, interval]);
+    if (barKind && interval === 0) setIntervalSec(60, false);
+  }, [barKind, interval, setIntervalSec]);
   const activeSeries = () =>
     kind === 'area' ? area.current : kind === 'hollow' ? hollow.current : kind === 'ohlc' ? ohlc.current : candles.current;
 
-  useEffect(() => savePref('ldt_chart_kind', kind), [kind]);
   useEffect(() => savePref('ldt_chart_studies', studies), [studies]);
   // Drawings belong to a market.
   useEffect(() => {
@@ -139,7 +186,6 @@ export default function Chart() {
     setDrawings(next);
     if (symbol) savePref(`ldt_draw_${symbol}`, next);
   };
-  useEffect(() => savePref('ldt_chart_iv', interval), [interval]);
 
   // create / theme
   useEffect(() => {
@@ -180,6 +226,9 @@ export default function Chart() {
       trendSeries.current = [];
       drawLines.current = [];
       lines.current = [];
+      zonesPrim.current = null;
+      zonesSeries.current = null;
+      seriesSyncRef.current = { key: '', len: 0, lastTime: 0 };
     };
   }, [theme]);
 
@@ -216,14 +265,43 @@ export default function Chart() {
         push();
       },
     );
-  }, [gran, api, status, symbol, theme]);
+  }, [gran, api, status, symbol]);
 
-  // draw
+  // draw (incremental update on live tick/candle appends to avoid pan/zoom jitter)
   useEffect(() => {
     if (!area.current || !candles.current || !hollow.current || !ohlc.current) return;
-    // Hidden series are emptied, not just hidden: their points stay on the shared time
-    // scale otherwise, so 1-minute candles sat between hundreds of invisible ticks (thin,
-    // widely spaced bars and doubled time labels).
+    const syncKey = `${symbol}|${kind}|${gran}|${theme}`;
+    const prev = seriesSyncRef.current;
+    const isAreaTick = kind === 'area' && gran === 0;
+    const isAreaBar = kind === 'area' && gran > 0;
+    const len = isAreaTick ? ticks.length : bars.length;
+    const lastTime = isAreaTick ? (ticks[len - 1]?.time ?? 0) : (bars[len - 1]?.time ?? 0);
+
+    const canIncremental =
+      prev.key === syncKey &&
+      prev.len > 0 &&
+      len > 0 &&
+      (len === prev.len || len === prev.len + 1) &&
+      lastTime >= prev.lastTime;
+
+    if (canIncremental) {
+      if (isAreaTick) {
+        const t = ticks[len - 1];
+        area.current.update({ time: t.time as UTCTimestamp, value: t.quote });
+      } else if (isAreaBar) {
+        const b = bars[len - 1];
+        area.current.update({ time: b.time as UTCTimestamp, value: b.close });
+      } else {
+        const b = bars[len - 1];
+        const pt = { ...b, time: b.time as UTCTimestamp };
+        if (kind === 'candles') candles.current.update(pt);
+        else if (kind === 'hollow') hollow.current.update(pt);
+        else ohlc.current.update(pt);
+      }
+      seriesSyncRef.current = { key: syncKey, len, lastTime };
+      return;
+    }
+
     const all = { area: area.current, candles: candles.current, hollow: hollow.current, ohlc: ohlc.current } as const;
     for (const [k, srs] of Object.entries(all)) {
       const on = k === kind;
@@ -236,14 +314,45 @@ export default function Chart() {
     else if (kind === 'ohlc') ohlc.current.setData(ohlcData);
     else if (gran === 0) area.current.setData(ticks.map((t) => ({ time: t.time as UTCTimestamp, value: t.quote })));
     else area.current.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })));
-  }, [ticks, bars, kind, gran, theme]);
+    seriesSyncRef.current = { key: syncKey, len, lastTime };
+  }, [ticks, bars, kind, gran, theme, symbol]);
 
   useEffect(() => {
     chart.current?.timeScale().scrollToRealTime();
   }, [symbol, kind, gran]);
 
-  // contract overlays: entry/exit markers, barriers
+  const lastQuote = ticks.length ? ticks[ticks.length - 1].quote : undefined;
+
+  // All open positions across any symbol (drives the top quick-tab strip)
+  const allOpen = useMemo(
+    () =>
+      Object.values(contracts)
+        .filter((c) => c.status === 'open' && !c.is_sold)
+        .sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0)),
+    [contracts],
+  );
+
+  // contract overlays: Entry, TP, SL, Stop-Out, Barriers, Asian Avg, Shaded Zones & Closed Rays
   const mine = useMemo(() => Object.values(contracts).filter((c) => c.underlying === symbol), [contracts, symbol]);
+  const openOnSymbol = useMemo(
+    () => mine.filter((c) => c.status === 'open' && !c.is_sold).sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0)),
+    [mine],
+  );
+  const focusedContract = useMemo(() => {
+    if (openOnSymbol.length === 0) return null;
+    if (selectedContractId != null) {
+      const match = openOnSymbol.find((c) => c.contract_id === selectedContractId);
+      if (match) return match;
+    }
+    return openOnSymbol[0];
+  }, [openOnSymbol, selectedContractId]);
+
+  useEffect(() => {
+    if (!focusedContract) return;
+    const id = window.setInterval(() => setHudNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [focusedContract]);
+
   useEffect(() => {
     const series = activeSeries();
     if (!series) return;
@@ -257,27 +366,128 @@ export default function Chart() {
       }
     });
     lines.current = [];
-    const add = (price: number | string | undefined, color: string, title: string, style = LineStyle.Dashed) => {
+    const add = (
+      price: number | string | undefined,
+      color: string,
+      title: string,
+      style = LineStyle.Dashed,
+      width: 1 | 2 = 1,
+    ) => {
       const p = Number(price);
       if (!Number.isFinite(p)) return;
-      lines.current.push(series.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
+      lines.current.push(
+        series.createPriceLine({ price: p, color, lineWidth: width, lineStyle: style, axisLabelVisible: true, title }),
+      );
     };
+
+    // Attach or move TradeZonesPrimitive onto the active series
+    if (zonesSeries.current !== series) {
+      if (zonesSeries.current && zonesPrim.current) {
+        try {
+          zonesSeries.current.detachPrimitive(zonesPrim.current);
+        } catch {
+          /* previous series removed */
+        }
+      }
+      const prim = new TradeZonesPrimitive();
+      series.attachPrimitive(prim);
+      zonesPrim.current = prim;
+      zonesSeries.current = series;
+    }
+
+    const fitPrices: number[] = [];
     const markers: SeriesMarker<Time>[] = [];
     const snap = (t: number) => (gran > 0 ? Math.floor(t / gran) * gran : t);
-    // On bars, many trades share one bar: one summary marker per bar instead of a stack of arrows.
     const perBar = new Map<number, { w: number; l: number; net: number }>();
+    const closedRays: ClosedTradeRayData[] = [];
+
     for (const c of mine) {
       const live = c.status === 'open' && !c.is_sold;
+      const isPrimary = focusedContract?.contract_id === c.contract_id;
       if (live) {
-        if (c.barrier && !/DIGIT/.test(c.contract_type)) add(c.barrier, cssVar('--text-2'), 'Barrier');
-        if (c.high_barrier) add(c.high_barrier, cssVar('--accent'), 'High');
-        if (c.low_barrier) add(c.low_barrier, cssVar('--accent'), 'Low');
+        const bull = isBullishContract(c.contract_type);
+        const bear = isBearishContract(c.contract_type);
+        const entryColor = bull ? cssVar('--up') : bear ? cssVar('--down') : cssVar('--text-2');
+        const pl = c.profit ?? 0;
+
+        // 1. Entry Spot horizontal line
+        if (c.entry_spot != null && Number.isFinite(c.entry_spot)) {
+          const entryTitle = `${shortContractTag(c)} · Entry ${pl >= 0 ? '+' : ''}${pl.toFixed(2)}`;
+          add(c.entry_spot, entryColor, isPrimary ? entryTitle : shortContractTag(c), LineStyle.Solid, isPrimary ? 2 : 1);
+          if (isPrimary) fitPrices.push(c.entry_spot);
+        }
+
+        // 2. Multiplier / Accumulator TP, SL & Stop-Out lines
+        const lim = computeLimitProgress(c);
+        if (lim.tpPrice != null) {
+          add(
+            lim.tpPrice,
+            cssVar('--up'),
+            `TP${lim.tpAmount != null ? ` +${lim.tpAmount.toFixed(2)}` : ''}`,
+            LineStyle.Dashed,
+            isPrimary ? 2 : 1,
+          );
+          if (isPrimary) fitPrices.push(lim.tpPrice);
+        }
+        if (lim.slPrice != null) {
+          add(
+            lim.slPrice,
+            cssVar('--down'),
+            `SL${lim.slAmount != null ? ` -${lim.slAmount.toFixed(2)}` : ''}`,
+            LineStyle.Dashed,
+            isPrimary ? 2 : 1,
+          );
+          if (isPrimary) fitPrices.push(lim.slPrice);
+        }
+        if (lim.stopOutPrice != null && isPrimary) {
+          add(lim.stopOutPrice, '#f59e0b', 'LIQ', LineStyle.Dotted, 1);
+        }
+
+        // 3. Binary / Touch / Accumulator barrier lines
+        if (c.barrier && !/DIGIT/.test(c.contract_type)) {
+          const bp = Number(c.barrier);
+          if (Number.isFinite(bp) && (c.entry_spot == null || Math.abs(bp - c.entry_spot) > 1e-9)) {
+            add(bp, cssVar('--text-2'), 'Barrier');
+            if (isPrimary) fitPrices.push(bp);
+          }
+        }
+        if (c.high_barrier) {
+          add(c.high_barrier, cssVar('--accent'), 'High');
+          if (isPrimary && Number.isFinite(Number(c.high_barrier))) fitPrices.push(Number(c.high_barrier));
+        }
+        if (c.low_barrier) {
+          add(c.low_barrier, cssVar('--accent'), 'Low');
+          if (isPrimary && Number.isFinite(Number(c.low_barrier))) fitPrices.push(Number(c.low_barrier));
+        }
+
+        // 4. Asian running average line
+        if (/^ASIAN/i.test(c.contract_type) && c.tick_stream && c.tick_stream.length > 0) {
+          const avg = c.tick_stream.reduce((a, t) => a + t.tick, 0) / c.tick_stream.length;
+          add(avg, '#f59e0b', 'Asian Avg', LineStyle.Dashed, 1);
+        }
       }
+
       if (c.entry_tick_time && (!barKind || live)) {
-        markers.push({ time: snap(c.entry_tick_time) as UTCTimestamp, position: 'inBar', color: cssVar('--text'), shape: 'circle', text: '' });
+        markers.push({
+          time: snap(c.entry_tick_time) as UTCTimestamp,
+          position: 'inBar',
+          color: live ? cssVar('--accent') : cssVar('--text'),
+          shape: 'circle',
+          text: live ? shortContractTag(c) : '',
+        });
       }
+
       if (c.exit_tick_time && !live) {
         const won = (c.profit ?? 0) >= 0;
+        if (c.entry_tick_time && c.entry_spot != null && c.exit_tick != null && closedRays.length < 15) {
+          closedRays.push({
+            entryTime: snap(c.entry_tick_time),
+            entrySpot: c.entry_spot,
+            exitTime: snap(c.exit_tick_time),
+            exitSpot: c.exit_tick,
+            won,
+          });
+        }
         if (barKind) {
           const t = snap(c.exit_tick_time);
           const b = perBar.get(t) || { w: 0, l: 0, net: 0 };
@@ -286,10 +496,41 @@ export default function Chart() {
           b.net += c.profit ?? 0;
           perBar.set(t, b);
         } else {
-          markers.push({ time: snap(c.exit_tick_time) as UTCTimestamp, position: won ? 'aboveBar' : 'belowBar', color: won ? cssVar('--up') : cssVar('--down'), shape: won ? 'arrowDown' : 'arrowUp', text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}` });
+          markers.push({
+            time: snap(c.exit_tick_time) as UTCTimestamp,
+            position: won ? 'aboveBar' : 'belowBar',
+            color: won ? cssVar('--up') : cssVar('--down'),
+            shape: won ? 'arrowDown' : 'arrowUp',
+            text: `${won ? '+' : ''}${(c.profit ?? 0).toFixed(2)}`,
+          });
         }
       }
     }
+
+    // Update canvas primitive (shaded TP/SL/P&L zones, Entry/Expiry lines, Closed rays)
+    if (zonesPrim.current) {
+      if (focusedContract && focusedContract.entry_spot != null) {
+        const lim = computeLimitProgress(focusedContract);
+        zonesPrim.current.setData({
+          active: {
+            entryTime: focusedContract.entry_tick_time ? snap(focusedContract.entry_tick_time) : undefined,
+            entrySpot: focusedContract.entry_spot,
+            currentSpot: focusedContract.current_spot ?? lastQuote,
+            tpPrice: lim.tpPrice,
+            slPrice: lim.slPrice,
+            stopOutPrice: lim.stopOutPrice,
+            dateExpiry: focusedContract.date_expiry ? snap(focusedContract.date_expiry) : undefined,
+            isInProfit: lim.isInProfit,
+          },
+          closedRays,
+        });
+      } else {
+        zonesPrim.current.setData({ active: null, closedRays });
+      }
+    }
+
+    activeLimitPrices.current = fitLimits ? fitPrices : [];
+
     for (const [t, b] of perBar) {
       const up = b.net >= 0;
       markers.push({
@@ -300,7 +541,7 @@ export default function Chart() {
         text: `${b.w}W ${b.l}L ${up ? '+' : ''}${b.net.toFixed(2)}`,
       });
     }
-    if (tt.id === 'accumulator' && !mine.some((c) => c.status === 'open' && !c.is_sold)) {
+    if (tt.id === 'accumulator' && openOnSymbol.length === 0) {
       const d = proposals.buy?.details;
       if (d?.high_barrier) add(d.high_barrier, cssVar('--accent'), '');
       if (d?.low_barrier) add(d.low_barrier, cssVar('--accent'), '');
@@ -308,14 +549,27 @@ export default function Chart() {
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     const first = gran === 0 ? useApp.getState().ticks[0]?.time ?? 0 : bars[0]?.time ?? 0;
     series.setMarkers(markers.filter((m) => (m.time as number) >= first));
-  }, [mine, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind]);
+    series.applyOptions({
+      autoscaleInfoProvider: (orig: () => any) => {
+        const r = orig();
+        const ps = [...pre.current.prices, ...activeLimitPrices.current];
+        if (!r?.priceRange || !ps.length) return r;
+        return {
+          ...r,
+          priceRange: {
+            minValue: Math.min(r.priceRange.minValue, ...ps),
+            maxValue: Math.max(r.priceRange.maxValue, ...ps),
+          },
+        };
+      },
+    });
+  }, [mine, focusedContract, openOnSymbol.length, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind, fitLimits, lastQuote]);
 
   // ── Pre-trade barrier preview (Higher/Lower, Touch, Vanillas strike, Turbos) ──
   // Relative barriers ("+0.50") follow the live spot, so the line moves with price, the way the
   // contract would be struck if bought now. Hidden while a contract on this market shows its own.
   const pre = useRef<{ series: ISeriesApi<any> | null; lines: IPriceLine[]; prices: number[] }>({ series: null, lines: [], prices: [] });
   const params = useApp((s) => s.params);
-  const lastQuote = ticks.length ? ticks[ticks.length - 1].quote : undefined;
   const liveBarrier = mine.some((c) => c.status === 'open' && !c.is_sold && (c.barrier || c.high_barrier || c.low_barrier));
   useEffect(() => {
     const series = activeSeries();
@@ -352,7 +606,7 @@ export default function Chart() {
       series?.applyOptions({
         autoscaleInfoProvider: (orig: () => any) => {
           const r = orig();
-          const ps = pre.current.prices;
+          const ps = [...pre.current.prices, ...activeLimitPrices.current];
           if (!r?.priceRange || !ps.length) return r;
           return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...ps), maxValue: Math.max(r.priceRange.maxValue, ...ps) } };
         },
@@ -628,32 +882,166 @@ export default function Chart() {
     else void wrap.current?.requestFullscreen?.();
   };
 
-  const showTape = tt.group === 'Digit based';
+  const hasOpenDigit = openOnSymbol.some((c) => /DIGIT/i.test(c.contract_type));
+  const showTape = tt.group === 'Digit based' || hasOpenDigit;
   const tape = showTape ? ticks.slice(-10).map((t) => lastDigit(t.quote, decimals)) : [];
   const empty = gran === 0 ? ticks.length === 0 : bars.length === 0;
+  const symName = (sym: string) =>
+    symbols.find((s) => s.underlying_symbol === sym)?.underlying_symbol_name || sym;
+
+  const hudLimits = focusedContract ? computeLimitProgress(focusedContract) : null;
+  const hudV2 = focusedContract ? v2Context?.tradesByContractId?.[String(focusedContract.contract_id)] : undefined;
+  const hudPl = focusedContract?.profit ?? 0;
+  const hudStake = focusedContract?.buy_price ?? 0;
+  const hudRoi = hudStake > 0 ? (hudPl / hudStake) * 100 : 0;
+  const hudBull = focusedContract ? isBullishContract(focusedContract.contract_type) : false;
+  const hudTime = (() => {
+    if (!focusedContract) return null;
+    if (focusedContract.tick_count != null) {
+      return `${focusedContract.tick_passed ?? 0}/${focusedContract.tick_count} ticks`;
+    }
+    if (focusedContract.date_expiry) {
+      return `${fmtHudTimer(focusedContract.date_expiry - hudNow)} left`;
+    }
+    if (focusedContract.date_start) {
+      return `Open ${fmtHudTimer(hudNow - focusedContract.date_start)}`;
+    }
+    return null;
+  })();
 
   return (
     <div className={`chart-wrap${studies.rsi ? ' has-rsi' : ''}`} ref={wrap}>
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
-      {trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
-      {readSetup && 'error' in readSetup && (
+
+      {/* Open Positions Quick-Tab Strip */}
+      {allOpen.length > 0 && (
+        <div className="ct-open-strip" aria-label="Live open positions">
+          {allOpen.map((c) => {
+            const pl = c.profit ?? 0;
+            const active =
+              c.contract_id === focusedContract?.contract_id ||
+              (!focusedContract && c.underlying === symbol);
+            return (
+              <button
+                key={c.contract_id}
+                className={`ct-open-pill${active ? ' is-active' : ''}`}
+                onClick={() => focusContract(c, { forceTimeframe: true })}
+                title={`Jump to ${symName(c.underlying)} (${shortContractTag(c)})`}
+              >
+                <span className={`ct-pill-dot ${pl >= 0 ? 'up' : 'down'}`} />
+                <span>{symName(c.underlying)}</span>
+                <span className="ct-pill-type">{shortContractTag(c)}</span>
+                <span className={`num ${pl >= 0 ? 'up-t' : 'down-t'}`}>
+                  {pl >= 0 ? '+' : ''}{pl.toFixed(2)}
+                </span>
+              </button>
+            );
+          })}
+          {!focusedContract && (
+            <span className="ct-open-hint">Click a live trade to focus</span>
+          )}
+        </div>
+      )}
+
+      {/* Live Trade Context HUD (replaces misleading local TA pills while viewing an open position) */}
+      {focusedContract && (
+        <div className="ct-trade-hud" aria-label="Active trade status">
+          <div className="ct-hud-row">
+            <span className="ct-hud-left">
+              <span className={`ct-hud-dir ${hudBull ? 'up' : 'down'}`}>
+                {shortContractTag(focusedContract)}
+              </span>
+              <span className={`ct-hud-pl num ${hudPl >= 0 ? 'up-t' : 'down-t'}`}>
+                {hudPl >= 0 ? '+' : ''}{hudPl.toFixed(2)} {currency}
+                {hudStake > 0 ? ` (${hudRoi >= 0 ? '+' : ''}${hudRoi.toFixed(1)}%)` : ''}
+              </span>
+            </span>
+            <span className="ct-hud-btns">
+              <button
+                className="ct-hud-btn"
+                onClick={() => setInspectedContractId(focusedContract.contract_id)}
+              >
+                Details
+              </button>
+              {focusedContract.is_valid_to_sell ? (
+                <button
+                  className="ct-hud-btn ct-hud-btn--close"
+                  disabled={hudClosing}
+                  onClick={async () => {
+                    setHudClosing(true);
+                    await sellContract(focusedContract.contract_id);
+                    setHudClosing(false);
+                  }}
+                >
+                  {hudClosing ? '…' : 'Close'}
+                </button>
+              ) : null}
+            </span>
+          </div>
+
+          <div className="ct-hud-spots num">
+            <span>
+              Entry {focusedContract.entry_spot_display_value ?? focusedContract.entry_spot ?? '—'} → Now{' '}
+              {focusedContract.current_spot_display_value ?? focusedContract.current_spot ?? (lastQuote != null ? fmtP(lastQuote) : '—')}
+            </span>
+            <span className="ct-hud-left">
+              {hudTime && <span>{hudTime}</span>}
+              <span className={`ct-hud-itm ${hudPl >= 0 ? 'up' : 'down'}`}>
+                {hudPl >= 0 ? 'IN PROFIT' : 'DRAWDOWN'}
+              </span>
+            </span>
+          </div>
+
+          {hudLimits && (hudLimits.tpAmount != null || hudLimits.slAmount != null) && (
+            <div className="ct-hud-limits">
+              {hudLimits.progressPct != null && (
+                <div className="ct-hud-bar">
+                  <div className="ct-hud-bar-fill" style={{ width: `${hudLimits.progressPct}%` }} />
+                </div>
+              )}
+              <div className="ct-hud-spots num">
+                <span className="down-t">
+                  {hudLimits.slAmount != null ? `SL -${hudLimits.slAmount.toFixed(2)}` : 'No SL'}
+                  {hudLimits.distanceToSlPct != null ? ` (${Math.abs(hudLimits.distanceToSlPct).toFixed(2)}%)` : ''}
+                </span>
+                <span className="up-t">
+                  {hudLimits.tpAmount != null ? `TP +${hudLimits.tpAmount.toFixed(2)}` : 'No TP'}
+                  {hudLimits.distanceToTpPct != null ? ` (${Math.abs(hudLimits.distanceToTpPct).toFixed(2)}%)` : ''}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {hudV2 && (
+            <div className="ct-hud-v2" title={hudV2.rationale || undefined}>
+              <span className="ct-hud-v2-tag">
+                v2 {hudV2.regime || hudV2.engineMode || 'Signal'}
+                {hudV2.rideStep != null ? ` · S${hudV2.rideStep}` : ''}
+              </span>
+              {hudV2.rationale && <span className="ct-hud-v2-text">{hudV2.rationale}</span>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!focusedContract && trendLabel && <div className={`trend-badge ${trendLabel === 'Uptrend' ? 'up' : trendLabel === 'Downtrend' ? 'down' : ''}`}>{trendLabel}</div>}
+      {!focusedContract && readSetup && 'error' in readSetup && (
         <div className={`smart-read smart-read--na${trendLabel ? ' below-badge' : ''}${readOpen ? ' open' : ''}`}>
-          {/* Tappable so phones can keep it to one line; desktop shows the whole note as before. */}
           <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen} title={readSetup.error}>
-            <span className="smart-read__label smart-read__label--na">Smart read</span>
+            <span className="smart-read__label smart-read__label--na">Local TA</span>
             <span className="smart-read__muted smart-read__msg">{readSetup.error}</span>
             <span className="smart-read__caret smart-read__caret--na">{readOpen ? '▴' : '▾'}</span>
           </button>
         </div>
       )}
-      {read && (
+      {!focusedContract && read && (
         <div className={`smart-read ${read.lean === 'Higher' ? 'up' : read.lean === 'Lower' ? 'down' : ''}${trendLabel ? ' below-badge' : ''}${readOpen ? ' open' : ''}`}>
           <button className="smart-read__head" onClick={() => setReadOpen((o) => !o)} aria-expanded={readOpen}>
-            <span className="smart-read__label">Next {aheadLabel}</span>
+            <span className="smart-read__label">Local TA · {aheadLabel}</span>
             <strong>{read.lean && words ? (read.lean === 'Higher' ? words[0] : words[1]) : 'No call'}</strong>
             {read.calls > 0 && (
-              <span className={`smart-read__muted num${breakEven && read.right / read.calls > breakEven ? ' smart-read__ok' : ''}`} title={`Scored on the last ${read.points} points: called ${read.calls} times, right ${read.right}`}>
+              <span className={`smart-read__muted num${breakEven && read.right / read.calls > breakEven ? ' smart-read__ok' : ''}`} title={`Local non-overlapping check over ${read.points} points (not MasterEngine v2)`}>
                 right {((read.right / read.calls) * 100).toFixed(0)}% of {read.calls}
               </span>
             )}
@@ -667,8 +1055,7 @@ export default function Chart() {
                   Watch: {read.watch.kind} {fmtP(read.watch.price)} ({read.watch.kind === 'support' ? 'S' : 'R'}{read.watch.touches}) is {fmtP(read.watch.distance)} away
                 </div>
               )}
-              <div className="smart-read__muted">Typical {aheadLabel} move ±{fmtP(read.move)}. {read.lean ? `Strength ${Math.abs(read.score)} of 5.` : 'The checks disagree, so it makes no call.'}{words?.[2] === 'asian' ? ' Asians: scored on the last tick against the average of the contract’s ticks.' : words?.[2] === 'runs' ? ' Only Ups/Downs: scored as right only when every tick goes the called way, so expect a low rate; compare it with break-even, not 50%.' : ''} Follows the duration in the trade panel.</div>
-              <div className="smart-read__muted">Scored on the last {read.points} {readSetup && 'useTicks' in readSetup && readSetup.useTicks ? 'ticks' : 'candles'}: right {read.right} of {read.calls} calls. It re-reads on every price update. {breakEven ? `At today's payout you need ${(breakEven * 100).toFixed(1)}% to break even.` : 'After Deriv\'s payout you need more than 50% to make money.'} A random market gives no guaranteed edge.</div>
+              <div className="smart-read__muted">Local chart indicator only (not MasterEngine v2). Non-overlapping sample: {read.right}/{read.calls} calls over {read.points} points.</div>
             </div>
           )}
         </div>
@@ -689,7 +1076,33 @@ export default function Chart() {
       )}
       <div className="chart-top">
         <ServerClock />
-        <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value))}>
+        <div className="ct-tf-group" aria-label="Quick timeframes">
+          {QUICK_TFS.map(([v, l]) => (
+            <button
+              key={v}
+              className={`ct-tf-btn${interval === v ? ' on' : ''}`}
+              disabled={v === 0 && barKind}
+              onClick={() => setIntervalSec(v, true)}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+        <div className="ct-tf-group" aria-label="Chart style">
+          <button className={`ct-tf-btn${kind === 'area' ? ' on' : ''}`} onClick={() => setKind('area', true)}>Area</button>
+          <button className={`ct-tf-btn${kind === 'candles' ? ' on' : ''}`} onClick={() => setKind('candles', true)}>Candles</button>
+        </div>
+        {focusedContract && (
+          <button
+            className={`ct-tf-btn${fitLimits ? ' on' : ''}`}
+            style={{ border: '1px solid var(--line)', borderRadius: 6 }}
+            onClick={() => setFitLimits((v) => !v)}
+            title="Auto-scale chart to keep Entry, TP, and SL lines visible"
+          >
+            Fit TP/SL
+          </button>
+        )}
+        <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value), true)}>
           {INTERVALS.map(([v, l]) => (
             <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
           ))}
@@ -706,12 +1119,12 @@ export default function Chart() {
         <button className={`tool ${menu === 'draw' || drawMode ? 'on' : ''}`} title="Drawing tools" aria-label="Drawing tools" onClick={() => setMenu(menu === 'draw' ? null : 'draw')}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" /><path d="M14 6l3 3" /></svg>
         </button>
-        <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Area chart" aria-label="Area chart" onClick={() => setKind('area')}><IconArea /></button>
-        <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="Candles" aria-label="Candles" onClick={() => setKind('candles')}><IconCandle /></button>
-        <button className={`tool ${kind === 'hollow' ? 'on' : ''}`} title="Hollow candles" aria-label="Hollow candles" onClick={() => setKind('hollow')}>
+        <button className={`tool ${kind === 'area' ? 'on' : ''}`} title="Area chart" aria-label="Area chart" onClick={() => setKind('area', true)}><IconArea /></button>
+        <button className={`tool ${kind === 'candles' ? 'on' : ''}`} title="Candles" aria-label="Candles" onClick={() => setKind('candles', true)}><IconCandle /></button>
+        <button className={`tool ${kind === 'hollow' ? 'on' : ''}`} title="Hollow candles" aria-label="Hollow candles" onClick={() => setKind('hollow', true)}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M8 3v4M8 15v6M16 3v6M16 17v4" /><rect x="5.5" y="7" width="5" height="8" rx="1" /><rect x="13.5" y="9" width="5" height="8" rx="1" fill="currentColor" /></svg>
         </button>
-        <button className={`tool ${kind === 'ohlc' ? 'on' : ''}`} title="OHLC bars" aria-label="OHLC bars" onClick={() => setKind('ohlc')}>
+        <button className={`tool ${kind === 'ohlc' ? 'on' : ''}`} title="OHLC bars" aria-label="OHLC bars" onClick={() => setKind('ohlc', true)}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M8 4v15M5 8h3M8 15h3M16 6v14M13 10h3M16 17h3" /></svg>
         </button>
       </div>
@@ -721,10 +1134,10 @@ export default function Chart() {
           {([['sma', 'Moving average (20)'], ['ema', 'EMA (50)'], ['bb', 'Bollinger bands (20, 2)'], ['rsi', 'RSI (14)']] as [keyof Studies, string][]).map(([k, l]) => (
             <label key={k}><input type="checkbox" checked={studies[k]} onChange={() => toggle(k)} /> {l}</label>
           ))}
-          <div className="chart-menu__title">Smart (automatic)</div>
+          <div className="chart-menu__title">Local TA (not MasterEngine)</div>
           <label><input type="checkbox" checked={studies.sr} onChange={() => toggle('sr')} /> Support / resistance</label>
           <label><input type="checkbox" checked={studies.channel} onChange={() => toggle('channel')} /> Trend channel</label>
-          <label><input type="checkbox" checked={studies.read} onChange={() => toggle('read')} /> Smart read (Higher / Lower)</label>
+          <label><input type="checkbox" checked={studies.read} onChange={() => toggle('read')} /> Local TA read</label>
         </div>
       )}
       {menu === 'draw' && (

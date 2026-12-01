@@ -210,15 +210,16 @@ export function smartRead(highs: number[], lows: number[], closes: number[], lev
 export type ReadSettle = 'endpoint' | 'asian' | 'runs';
 
 /**
- * Track record of smartRead on past points: each point is read with only what came before
- * it and settled `ahead` points later, the way the contract would be.
+ * Track record of smartRead on past points: evaluates non-overlapping windows stepped
+ * by `ahead` points so each call settles before the next begins.
  */
 export function scoreSmartRead(highs: number[], lows: number[], closes: number[], ahead: number, window = 400, settle: ReadSettle = 'endpoint'): { calls: number; right: number; points: number } {
   let calls = 0;
   let right = 0;
   const n = closes.length;
   const start = Math.max(60, n - window - ahead);
-  for (let i = start; i + ahead <= n - 1; i++) {
+  const step = Math.max(1, ahead);
+  for (let i = start; i + ahead <= n - 1; i += step) {
     const r = smartRead(highs.slice(0, i), lows.slice(0, i), closes.slice(0, i), [], ahead);
     if (!r?.lean) continue;
     const entry = closes[i - 1];
