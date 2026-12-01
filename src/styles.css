@@ -329,7 +329,7 @@ input { font: inherit; color: inherit; }
 
 /* toasts, dialogs */
 .toasts { position: fixed; z-index: 80; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
-.toast { min-width: 240px; max-width: 340px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 12px; padding: 10px 14px; border-left: 4px solid var(--accent); animation: tin .18s ease-out; }
+.toast { min-width: 240px; max-width: 340px; background: var(--surface-2); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 12px; padding: 10px 14px; border-left: 4px solid var(--accent); animation: tin .18s ease-out; }
 .toast.win { border-left-color: var(--up); }
 .toast.loss, .toast.error { border-left-color: var(--down); }
 .toast b { display: block; font-size: 13.5px; }
@@ -598,11 +598,12 @@ input { font: inherit; color: inherit; }
   /* Chart chrome on phones: a short tool row at the bottom-left instead of a tall column,
      digit tape bottom-right, so nothing stacks on the top-left corner. */
   .chart-tools { flex-direction: row; bottom: 30px; left: 8px; gap: 4px; }
+  .chart-wrap.has-oneclick .chart-tools { display: none; }
   .chart-tools .tool { width: 28px; height: 28px; border-radius: 8px; }
   .chart-tools .tool:nth-child(n+5) { display: none; }
   .digit-tape { top: auto; bottom: 30px; left: auto; right: 64px; }
-  .smart-read, .chart-wrap:has(.digit-tape) .smart-read { top: 8px; left: 8px; max-width: calc(100% - 170px); }
-  .chart-top { top: 8px; right: 64px; }
+  .smart-read, .chart-wrap:has(.digit-tape) .smart-read { top: 44px; left: 8px; max-width: calc(100% - 100px); }
+  .chart-top { top: 8px; left: 8px; right: 8px; justify-content: flex-end; gap: 4px; }
 }
 
 /* Smart read "not available" note: on desktop it reads as before (label/caret hidden). */

@@ -4,13 +4,15 @@ import {
   type IChartApi, type ISeriesApi, type IPriceLine, type UTCTimestamp, type SeriesMarker, type Time,
 } from 'lightweight-charts';
 import { setParams, toast, useApp, type Contract } from '../store';
-import { quickBuyFromProposal, sellContract, updateContractLimits, useIsMobile, useTradeType } from '../hooks';
-import { fetchContractSnapshot, requestCancelPendingOrder } from '../controller';
+import { quickBuyFromProposal, sellContract, updateContractLimits, useContractRows, useIsMobile, useTradeType } from '../hooks';
+import { fetchContractSnapshot, requestCancelPendingOrder, requestCreatePendingOrder } from '../controller';
+import { PendingEntryFields, RangeChips, RiskFields, StakeField } from './TradePanel';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
 import {
   clampMultiplierLimitUsd,
+  classifyPendingOrderType,
   computeLimitProgress,
   computeRiskReward,
   multiplierLimitUsdToPrice,
@@ -155,6 +157,7 @@ export default function Chart() {
   const [mobileOpenDrop, setMobileOpenDrop] = useState(false);
   const [hudExpandedMobile, setHudExpandedMobile] = useState(false);
   const [tighteningSl, setTighteningSl] = useState(false);
+  const [fsSheetOpen, setFsSheetOpen] = useState(false);
   const kind = useApp((s) => s.chartKind);
   const interval = useApp((s) => s.chartInterval);
   const setKind = useApp((s) => s.setChartKind);
@@ -170,11 +173,13 @@ export default function Chart() {
   const setChartMax = useApp((s) => s.setChartMax);
   const mobileOneClickBar = useApp((s) => s.mobileOneClickBar);
   const setMobileOneClickBar = useApp((s) => s.setMobileOneClickBar);
+  const hostOrdersSupported = useApp((s) => s.hostOrdersSupported);
   const pendingOrders = useApp((s) => s.pendingOrders);
   const positionRules = useApp((s) => s.positionRules);
   const orderMode = useApp((s) => s.orderMode);
   const pendingEntryPrice = useApp((s) => s.pendingEntryPrice);
   const setPendingEntryPrice = useApp((s) => s.setPendingEntryPrice);
+  const pendingExpiryMin = useApp((s) => s.pendingExpiryMin);
   const previewDir = useApp((s) => s.previewDir);
   const [bars, setBars] = useState<{ time: number; open: number; high: number; low: number; close: number }[]>([]);
   const theme = useApp((s) => s.theme);
@@ -187,9 +192,11 @@ export default function Chart() {
   const api = useApp((s) => s.api);
   const status = useApp((s) => s.status);
   const tt = useTradeType();
+  const ttRows = useContractRows(tt);
   const panelIsTrade = useApp((s) => s.panel === 'trade');
   const params = useApp((s) => s.params);
   const decimals = pipDecimals(pip);
+  const mode = useApp((s) => s.mode);
 
   type DragState = {
     kind: 'live-tp' | 'live-sl' | 'pre-tp' | 'pre-sl' | 'pre-entry';
@@ -434,7 +441,7 @@ export default function Chart() {
       };
     }
 
-    if (panelIsTrade && tt.id === 'multiplier') {
+    if ((panelIsTrade || chartMax) && tt.id === 'multiplier') {
       const isPending = orderMode === 'pending';
       const isDown = previewDir === 'down';
       const entrySpot =
@@ -477,7 +484,7 @@ export default function Chart() {
       }
     }
     return null;
-  }, [focusedContract, panelIsTrade, tt.id, orderMode, previewDir, pendingEntryPrice, lastQuote, params.stake, params.multiplier, params.tpOn, params.tp, params.slOn, params.sl, proposals, dragState]);
+  }, [focusedContract, panelIsTrade, chartMax, tt.id, orderMode, previewDir, pendingEntryPrice, lastQuote, params.stake, params.multiplier, params.tpOn, params.tp, params.slOn, params.sl, proposals, dragState]);
 
   useEffect(() => {
     if (!focusedContract) return;
@@ -1309,7 +1316,7 @@ export default function Chart() {
   })();
 
   return (
-    <div className={`chart-wrap${studies.rsi ? ' has-rsi' : ''}`} ref={wrap}>
+    <div className={`chart-wrap${studies.rsi ? ' has-rsi' : ''}${mobileOneClickBar ? ' has-oneclick' : ''}`} ref={wrap}>
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
 
@@ -1659,6 +1666,19 @@ export default function Chart() {
         </div>
       )}
       <div className="chart-top">
+        {(chartMax || (phone && !chartMax && allOpen.length === 0)) && (
+          <button
+            type="button"
+            className="ct-fs-market"
+            onClick={() => useApp.setState({ pickerOpen: true })}
+            title="Switch market or trade type"
+          >
+            <span className="ct-fs-sym">{symName(symbol)}</span>
+            <span className="ct-fs-type">{tt.label}</span>
+            {lastQuote != null && <span className="num ct-fs-spot">{lastQuote.toFixed(decimals)}</span>}
+            <span>▾</span>
+          </button>
+        )}
         <ServerClock />
         <div className="ct-tf-group" aria-label="Quick timeframes">
           {QUICK_TFS.map(([v, l]) => (
@@ -1686,67 +1706,178 @@ export default function Chart() {
             Fit TP/SL
           </button>
         )}
-        <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value), true)}>
-          {INTERVALS.map(([v, l]) => (
-            <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
-          ))}
-        </select>
-        {(chartMax || phone) && (
-          <button
-            className={`ct-tf-btn${mobileOneClickBar ? ' on' : ''}`}
-            style={{ border: '1px solid var(--line)', borderRadius: 8 }}
-            onClick={() => {
-              if (!chartMax) setChartMax(true);
-              setMobileOneClickBar(!mobileOneClickBar);
-            }}
-            title="Toggle MT5 One-Click Trade Bar"
-            aria-pressed={mobileOneClickBar}
-          >
-            ⚡
-          </button>
+        {!phone && (
+          <select aria-label="Chart interval" value={interval} onChange={(e) => setIntervalSec(Number(e.target.value), true)}>
+            {INTERVALS.map(([v, l]) => (
+              <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
+            ))}
+          </select>
         )}
-        <button onClick={fullscreen} title={phone || embedded ? (chartMax ? 'Exit full screen' : 'Full-screen chart') : 'Fullscreen'}
-          aria-label={phone || embedded ? (chartMax ? 'Exit full screen' : 'Full-screen chart') : 'Fullscreen'} aria-pressed={phone || embedded ? chartMax : undefined}>
-          {(phone || embedded) && chartMax ? '⤡' : '⤢'}
+        <button
+          className={`ct-tf-btn ct-oc-toggle${mobileOneClickBar ? ' on' : ''}`}
+          style={{ border: '1px solid var(--line)', borderRadius: 8 }}
+          onClick={() => {
+            if (!chartMax) setChartMax(true);
+            else setMobileOneClickBar(!mobileOneClickBar);
+          }}
+          title="Toggle MT5 One-Click Trade Dock"
+          aria-pressed={mobileOneClickBar}
+        >
+          ⚡
+        </button>
+        <button
+          className={chartMax ? 'ct-fs-exit' : undefined}
+          onClick={() => {
+            if (chartMax) {
+              setFsSheetOpen(false);
+              setChartMax(false);
+            } else {
+              fullscreen();
+            }
+          }}
+          title={chartMax ? 'Exit full screen (Esc)' : 'Full-screen chart'}
+          aria-label={chartMax ? 'Exit full screen' : 'Full-screen chart'}
+          aria-pressed={phone || embedded ? chartMax : undefined}
+        >
+          {chartMax ? (phone ? '✕' : '✕ Exit') : '⤢'}
         </button>
       </div>
-      {mobileOneClickBar && (
-        <div className="ct-oneclick-bar" aria-label="One-click trade bar">
-          {tt.sides[1] ? (
-            <button
-              type="button"
-              className="ct-oc-btn down"
-              disabled={!!buying || !proposals[tt.sides[1].key]?.id}
-              onClick={() => void quickBuyFromProposal(tt, tt.sides[1].key)}
-            >
-              {tt.sides[1].label}
-            </button>
-          ) : null}
-          <div className="ct-oc-stake">
-            <button type="button" onClick={() => setParams({ stake: Math.max(0.35, +(params.stake - 1).toFixed(2)) })}>−</button>
-            <span className="num">{params.stake} {currency}</span>
-            <button type="button" onClick={() => setParams({ stake: +(params.stake + 1).toFixed(2) })}>+</button>
+      {chartMax && fsSheetOpen && (
+        <>
+          <div className="scrim" onClick={() => setFsSheetOpen(false)} />
+          <div className="ct-fs-sheet" role="dialog" aria-label="MT5 Fullscreen Trade Controls">
+            <div className="ct-fs-sheet-head">
+              <b>{symName(symbol)} · {tt.label}</b>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="pos-mini-btn"
+                  onClick={() => {
+                    setFsSheetOpen(false);
+                    useApp.setState({ pickerOpen: true });
+                  }}
+                >
+                  Change Market
+                </button>
+                <button type="button" className="sheet-done" style={{ height: 30, padding: '0 12px', fontSize: 12 }} onClick={() => setFsSheetOpen(false)}>
+                  Done
+                </button>
+              </div>
+            </div>
+            <div className="ct-fs-sheet-body">
+              <PendingEntryFields />
+              <StakeField />
+              {tt.multiplier && Array.isArray(ttRows[0]?.multiplier_range) && ttRows[0].multiplier_range.length > 0 && (
+                <RangeChips
+                  label="Multiplier"
+                  values={ttRows[0].multiplier_range}
+                  value={params.multiplier}
+                  fmt={(n) => `x${n}`}
+                  onPick={(n) => setParams({ multiplier: n })}
+                />
+              )}
+              {tt.growthRate && Array.isArray(ttRows[0]?.growth_rate_range) && ttRows[0].growth_rate_range.length > 0 && (
+                <RangeChips
+                  label="Growth rate"
+                  values={ttRows[0].growth_rate_range}
+                  value={params.growthRate}
+                  fmt={(n) => `${Math.round(n * 100)}%`}
+                  onPick={(n) => setParams({ growthRate: n })}
+                />
+              )}
+              <RiskFields />
+            </div>
           </div>
-          {tt.sides[0] && (
+        </>
+      )}
+      {mobileOneClickBar && (() => {
+        const isPendingMult = tt.id === 'multiplier' && orderMode === 'pending' && hostOrdersSupported;
+        const spot = lastQuote;
+        const upPending = isPendingMult && spot && pendingEntryPrice ? classifyPendingOrderType('MULTUP', pendingEntryPrice, spot) : null;
+        const downPending = isPendingMult && spot && pendingEntryPrice ? classifyPendingOrderType('MULTDOWN', pendingEntryPrice, spot) : null;
+        const firePendingSide = (sideKey: string) => {
+          if (mode !== 'authed') {
+            toast({ tone: 'info', title: 'Log in to place pending orders' });
+            return;
+          }
+          const ct = sideKey === 'down' ? 'MULTDOWN' : 'MULTUP';
+          if (!spot || !pendingEntryPrice) {
+            setFsSheetOpen(true);
+            toast({ tone: 'info', title: 'Set entry price in ⚙ MT5' });
+            return;
+          }
+          const ot = classifyPendingOrderType(ct, pendingEntryPrice, spot);
+          if (!ot) {
+            toast({ tone: 'error', title: 'Entry price must differ from live spot' });
+            return;
+          }
+          const expiresAt = pendingExpiryMin != null ? new Date(Date.now() + pendingExpiryMin * 60_000).toISOString() : null;
+          const tp = params.tpOn && params.tp > 0 ? +params.tp.toFixed(2) : null;
+          const sl = params.slOn && params.sl > 0 ? clampMultiplierLimitUsd({ kind: 'sl', usd: params.sl, stake: params.stake }) : null;
+          requestCreatePendingOrder({
+            symbol,
+            contract_type: ct,
+            order_type: ot,
+            target_price: pendingEntryPrice,
+            stake: params.stake,
+            multiplier: params.multiplier,
+            take_profit: tp,
+            stop_loss: sl,
+            expires_at: expiresAt,
+          });
+          toast({ tone: 'info', title: `Sending ${ot.replace('_', ' ')}`, body: `@ ${pendingEntryPrice.toFixed(decimals)}` }, 2200);
+        };
+
+        return (
+          <div className="ct-oneclick-bar" aria-label="MT5 Fullscreen Trade Dock">
             <button
               type="button"
-              className={`ct-oc-btn ${tt.sides.length === 1 ? 'neutral' : 'up'}`}
-              disabled={!!buying || !proposals[tt.sides[0].key]?.id}
-              onClick={() => void quickBuyFromProposal(tt, tt.sides[0].key)}
+              className={`ct-oc-cfg${fsSheetOpen ? ' on' : ''}`}
+              onClick={() => setFsSheetOpen((v) => !v)}
+              title="Open MT5 Risk, TP/SL & Pending Entry Setup"
+              aria-label="MT5 Setup"
             >
-              {tt.sides[0].label}
+              ⚙{params.tpOn || params.slOn || isPendingMult ? ' MT5' : ''}
             </button>
-          )}
-          <button
-            type="button"
-            className="ct-oc-close"
-            onClick={() => setMobileOneClickBar(false)}
-            aria-label="Hide one-click bar"
-          >
-            ×
-          </button>
-        </div>
-      )}
+            {tt.sides[1] ? (
+              <button
+                type="button"
+                className="ct-oc-btn down"
+                disabled={isPendingMult ? !downPending : !!buying || !proposals[tt.sides[1].key]?.id}
+                onClick={() => (isPendingMult ? firePendingSide(tt.sides[1].key) : void quickBuyFromProposal(tt, tt.sides[1].key))}
+              >
+                {isPendingMult ? (downPending ? downPending.replace('_', ' ') : 'SELL') : tt.sides[1].label}
+              </button>
+            ) : null}
+            <div className="ct-oc-stake">
+              <button type="button" onClick={() => setParams({ stake: Math.max(0.35, +(params.stake - 1).toFixed(2)) })}>−</button>
+              <span className="num">{params.stake} {currency}</span>
+              <button type="button" onClick={() => setParams({ stake: +(params.stake + 1).toFixed(2) })}>+</button>
+            </div>
+            {tt.sides[0] && (
+              <button
+                type="button"
+                className={`ct-oc-btn ${tt.sides.length === 1 ? 'neutral' : 'up'}`}
+                disabled={isPendingMult ? !upPending : !!buying || !proposals[tt.sides[0].key]?.id}
+                onClick={() => (isPendingMult ? firePendingSide(tt.sides[0].key) : void quickBuyFromProposal(tt, tt.sides[0].key))}
+              >
+                {isPendingMult ? (upPending ? upPending.replace('_', ' ') : 'BUY') : tt.sides[0].label}
+              </button>
+            )}
+            <button
+              type="button"
+              className="ct-oc-close"
+              onClick={() => {
+                setFsSheetOpen(false);
+                setMobileOneClickBar(false);
+              }}
+              aria-label="Hide one-click dock"
+            >
+              ×
+            </button>
+          </div>
+        );
+      })()}
       <div className="chart-tools">
         <button className={`tool ${menu === 'ind' ? 'on' : ''}`} title="Indicators" aria-label="Indicators" onClick={() => setMenu(menu === 'ind' ? null : 'ind')}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 17l5-6 4 3 7-9" /><path d="M3 21h18" /></svg>

@@ -491,7 +491,10 @@ export const useApp = create<AppState>((set) => ({
   setPositionRules: (rules) => set({ positionRules: rules }),
   setMobileOneClickBar: (on) => set({ mobileOneClickBar: on }),
   setChartMax: (on) => {
-    set({ chartMax: on });
+    set((s) => ({
+      chartMax: on,
+      mobileOneClickBar: on ? true : s.mobileOneClickBar,
+    }));
     if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
       try {
         window.parent.postMessage({ type: 'deriv:dtrader:fullscreen', active: on }, '*');

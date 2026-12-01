@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { useApp } from './store';
-import { useMarketData } from './hooks';
+import { useMarketData, useProposals } from './hooks';
 import TopBar from './components/TopBar';
 import Chart from './components/Chart';
 import TradePanel from './components/TradePanel';
@@ -8,6 +9,11 @@ import MarketPicker from './components/MarketPicker';
 import Reports from './components/Reports';
 import ContractDetail from './components/ContractDetail';
 import { IconTrade, IconPositions, IconReports, IconMoon, IconSun } from './components/Icons';
+
+function FullScreenProposalKeeper() {
+  useProposals(0);
+  return null;
+}
 
 function Toasts() {
   const toasts = useApp((s) => s.toasts);
@@ -59,11 +65,25 @@ function NavButtons() {
 export default function App() {
   const panel = useApp((s) => s.panel);
   const pickerOpen = useApp((s) => s.pickerOpen);
+  const inspectedContractId = useApp((s) => s.inspectedContractId);
   const chartMax = useApp((s) => s.chartMax);
+  const setChartMax = useApp((s) => s.setChartMax);
   useMarketData();
+
+  useEffect(() => {
+    if (!chartMax) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !pickerOpen && inspectedContractId == null) {
+        setChartMax(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chartMax, pickerOpen, inspectedContractId, setChartMax]);
 
   return (
     <div className={`app${chartMax ? ' chart-max' : ''}${panel === 'reports' ? ' on-reports' : ''}${panel === 'positions' ? ' on-positions' : ''}`}>
+      {chartMax && panel !== 'trade' && <FullScreenProposalKeeper />}
       <nav className="rail" aria-label="Main">
         <div className="logo" aria-label="Litmus Trader">LT</div>
         <NavButtons />
