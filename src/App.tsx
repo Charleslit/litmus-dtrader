@@ -63,7 +63,7 @@ export default function App() {
   useMarketData();
 
   return (
-    <div className={`app${chartMax && panel === 'trade' ? ' chart-max' : ''}${panel === 'reports' ? ' on-reports' : ''}`}>
+    <div className={`app${chartMax ? ' chart-max' : ''}${panel === 'reports' ? ' on-reports' : ''}${panel === 'positions' ? ' on-positions' : ''}`}>
       <nav className="rail" aria-label="Main">
         <div className="logo" aria-label="Litmus Trader">LT</div>
         <NavButtons />

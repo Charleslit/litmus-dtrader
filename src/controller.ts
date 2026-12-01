@@ -6,7 +6,7 @@ import { listenForSim, simActive } from './sim';
 import { listAccounts, mintOtpUrl, completeOAuthIfReturning, type OptionsAccount } from './lib/session';
 import { parseBridgeMessage, stripSecrets, classifyToken, type LaunchConfig, isDemoAccount } from './lib/config';
 import { resolveTradeTypeId } from './lib/tradeTypes';
-import { isChartKind, parseSymbolFromShortcode } from './lib/tradeFocus';
+import { isChartKind, parseSymbolFromShortcode, type PendingOrderType } from './lib/tradeFocus';
 import {
   useApp,
   toast,
@@ -15,8 +15,12 @@ import {
   type Contract,
   type LimitOrder,
   type LimitOrderLevel,
+  type PendingOrderItem,
+  type PositionRuleItem,
   type TickStreamPoint,
 } from './store';
+
+let trustedHostOrigin: string | null = null;
 
 interface Creds {
   token: string | null;
@@ -258,10 +262,55 @@ function mapProfitTableRow(r: any): Contract | null {
 export function postToHost(msg: Record<string, unknown>) {
   if (window.parent === window) return;
   try {
-    window.parent.postMessage(msg, '*');
+    window.parent.postMessage(msg, trustedHostOrigin || '*');
   } catch {
     /* ignore */
   }
+}
+
+export function emitFullscreen(active: boolean) {
+  postToHost({ type: 'deriv:dtrader:fullscreen', active });
+}
+
+export function requestCreatePendingOrder(payload: {
+  symbol: string;
+  contract_type: 'MULTUP' | 'MULTDOWN';
+  order_type: PendingOrderType;
+  target_price: number;
+  stake: number;
+  multiplier: number;
+  take_profit: number | null;
+  stop_loss: number | null;
+  expires_at: string | null;
+}) {
+  postToHost({ type: 'deriv:dtrader:create-pending-order', ...payload });
+}
+
+export function requestCancelPendingOrder(orderId: string) {
+  postToHost({ type: 'deriv:dtrader:cancel-pending-order', orderId });
+}
+
+export function requestUpsertPositionRule(
+  contractId: string,
+  payload: {
+    symbol: string;
+    contract_type: string;
+    entry_spot?: number;
+    break_even_enabled: boolean;
+    break_even_trigger_usd: number;
+    trailing_stop_enabled: boolean;
+    trailing_distance_usd: number;
+  },
+) {
+  postToHost({
+    type: 'deriv:dtrader:upsert-position-rule',
+    contractId,
+    ...payload,
+  });
+}
+
+export function requestDeletePositionRule(contractId: string) {
+  postToHost({ type: 'deriv:dtrader:delete-position-rule', contractId });
 }
 
 function emitContractUpdate(c: Contract, raw?: any) {
@@ -346,6 +395,10 @@ function handleHostFocus(d: Record<string, any>) {
 
 function listenForHostAuth() {
   window.addEventListener('message', (ev) => {
+    if (window.parent !== window && ev.source !== window.parent) return;
+    if (ev.origin && ev.origin !== 'null') {
+      trustedHostOrigin = ev.origin;
+    }
     const d = ev.data as Record<string, any> | null;
     if (d && typeof d === 'object') {
       if (d.type === 'deriv:dtrader:focus') {
@@ -354,6 +407,27 @@ function listenForHostAuth() {
       }
       if (d.type === 'deriv:dtrader:engine-context') {
         useApp.getState().setV2Context(d.context || null);
+        return;
+      }
+      if (d.type === 'deriv:dtrader:orders-state') {
+        const pendingOrders: PendingOrderItem[] = Array.isArray(d.pendingOrders) ? d.pendingOrders : [];
+        const rawRules: PositionRuleItem[] = Array.isArray(d.positionRules) ? d.positionRules : [];
+        const ruleMap: Record<string, PositionRuleItem> = {};
+        for (const r of rawRules) {
+          if (r && r.contract_id) ruleMap[String(r.contract_id)] = r;
+        }
+        useApp.setState({
+          pendingOrders,
+          positionRules: ruleMap,
+          hostOrdersSupported: true,
+        });
+        return;
+      }
+      if (d.type === 'deriv:dtrader:order-ack') {
+        const ok = Boolean(d.ok);
+        const title = String(d.title || (ok ? 'Order updated' : 'Order failed'));
+        const body = typeof d.message === 'string' && d.message ? d.message : undefined;
+        toast({ tone: ok ? 'info' : 'error', title, body }, ok ? 3200 : 5000);
         return;
       }
     }

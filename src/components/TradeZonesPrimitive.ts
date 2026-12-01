@@ -26,14 +26,31 @@ export interface ClosedTradeRayData {
   won: boolean;
 }
 
+export interface PreviewTradeZoneData {
+  entrySpot: number;
+  tpPrice?: number;
+  slPrice?: number;
+  isPending?: boolean;
+}
+
+export interface PendingOrderOverlayData {
+  id: string;
+  targetPrice: number;
+  orderType: string;
+  tpPrice?: number;
+  slPrice?: number;
+}
+
 export interface TradeZonesState {
   active: ActiveTradeZoneData | null;
   closedRays: ClosedTradeRayData[];
+  preview?: PreviewTradeZoneData | null;
+  pendingOrders?: PendingOrderOverlayData[];
 }
 
 export class TradeZonesPrimitive implements ISeriesPrimitive<Time> {
   private _param: SeriesAttachedParameter<Time> | null = null;
-  private _state: TradeZonesState = { active: null, closedRays: [] };
+  private _state: TradeZonesState = { active: null, closedRays: [], preview: null, pendingOrders: [] };
   private _paneViews: readonly ISeriesPrimitivePaneView[];
 
   constructor() {
@@ -44,13 +61,59 @@ export class TradeZonesPrimitive implements ISeriesPrimitive<Time> {
         if (!param) return;
         const { chart, series } = param;
         const timeScale = chart.timeScale();
-        const { active, closedRays } = self._state;
-        if (!active && closedRays.length === 0) return;
+        const { active, closedRays, preview, pendingOrders = [] } = self._state;
+        if (!active && closedRays.length === 0 && !preview && pendingOrders.length === 0) return;
 
         target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
           const W = mediaSize.width;
           const H = mediaSize.height;
           ctx.save();
+
+          // 0a. Pre-trade / Pending Entry Multiplier preview TP & SL shaded bands
+          if (preview && Number.isFinite(preview.entrySpot)) {
+            const pEntryY = series.priceToCoordinate(preview.entrySpot);
+            if (pEntryY != null) {
+              if (preview.tpPrice != null) {
+                const pTpY = series.priceToCoordinate(preview.tpPrice);
+                if (pTpY != null) {
+                  ctx.fillStyle = 'rgba(34, 197, 94, 0.06)';
+                  ctx.fillRect(0, Math.min(pEntryY, pTpY), W, Math.abs(pTpY - pEntryY));
+                }
+              }
+              if (preview.slPrice != null) {
+                const pSlY = series.priceToCoordinate(preview.slPrice);
+                if (pSlY != null) {
+                  ctx.fillStyle = 'rgba(239, 68, 68, 0.06)';
+                  ctx.fillRect(0, Math.min(pEntryY, pSlY), W, Math.abs(pSlY - pEntryY));
+                }
+              }
+              if (preview.isPending) {
+                ctx.strokeStyle = 'rgba(245, 158, 11, 0.88)';
+                ctx.lineWidth = 1.6;
+                ctx.setLineDash([6, 4]);
+                ctx.beginPath();
+                ctx.moveTo(0, pEntryY);
+                ctx.lineTo(W, pEntryY);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+            }
+          }
+
+          // 0b. Active server-side pending entry order horizontal lines
+          for (const po of pendingOrders) {
+            const py = series.priceToCoordinate(po.targetPrice);
+            if (py == null) continue;
+            const isBuy = po.orderType.startsWith('BUY');
+            ctx.strokeStyle = isBuy ? 'rgba(56, 189, 248, 0.85)' : 'rgba(245, 158, 11, 0.85)';
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(0, py);
+            ctx.lineTo(W, py);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
 
           // 1. Closed-trade Entry -> Exit connecting rays
           for (const ray of closedRays) {

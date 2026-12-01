@@ -240,3 +240,126 @@ export function computeLimitProgress(contract: LimitProgressInput): LimitProgres
     isInProfit,
   };
 }
+
+export type PendingOrderType = 'BUY_LIMIT' | 'SELL_LIMIT' | 'BUY_STOP' | 'SELL_STOP';
+
+/**
+ * Convert a target chart price level into a Multiplier limit_order USD amount.
+ * Returns null if inputs are invalid, non-positive, or on the wrong side of entrySpot.
+ */
+export function priceToMultiplierLimitUsd(args: {
+  kind: 'tp' | 'sl';
+  targetPrice: number;
+  entrySpot: number;
+  stake: number;
+  multiplier: number;
+  commission?: number;
+  isDown: boolean;
+}): number | null {
+  const { kind, targetPrice, entrySpot, stake, multiplier, commission, isDown } = args;
+  if (
+    !Number.isFinite(targetPrice) ||
+    !Number.isFinite(entrySpot) ||
+    !Number.isFinite(stake) ||
+    !Number.isFinite(multiplier) ||
+    targetPrice <= 0 ||
+    entrySpot <= 0 ||
+    stake <= 0 ||
+    multiplier <= 0
+  ) {
+    return null;
+  }
+  const dir = isDown ? -1 : 1;
+  const comm = Math.abs(Number.isFinite(commission) ? (commission as number) : 0);
+  const usd =
+    kind === 'tp'
+      ? dir * ((targetPrice - entrySpot) / entrySpot) * stake * multiplier - comm
+      : dir * ((entrySpot - targetPrice) / entrySpot) * stake * multiplier + comm;
+  if (!Number.isFinite(usd) || usd <= 0) return null;
+  return +usd.toFixed(2);
+}
+
+/**
+ * Inverse of priceToMultiplierLimitUsd: convert a Multiplier TP/SL USD amount
+ * back into its trigger price on the chart.
+ */
+export function multiplierLimitUsdToPrice(args: {
+  kind: 'tp' | 'sl';
+  usd: number;
+  entrySpot: number;
+  stake: number;
+  multiplier: number;
+  commission?: number;
+  isDown: boolean;
+}): number | null {
+  const { kind, usd, entrySpot, stake, multiplier, commission, isDown } = args;
+  if (
+    !Number.isFinite(usd) ||
+    !Number.isFinite(entrySpot) ||
+    !Number.isFinite(stake) ||
+    !Number.isFinite(multiplier) ||
+    usd <= 0 ||
+    entrySpot <= 0 ||
+    stake <= 0 ||
+    multiplier <= 0
+  ) {
+    return null;
+  }
+  const dir = isDown ? -1 : 1;
+  const comm = Math.abs(Number.isFinite(commission) ? (commission as number) : 0);
+  const price =
+    kind === 'tp'
+      ? entrySpot * (1 + (dir * (usd + comm)) / (stake * multiplier))
+      : entrySpot * (1 - (dir * (usd - comm)) / (stake * multiplier));
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return price;
+}
+
+/**
+ * Clamp a Multiplier TP or SL USD value inside Deriv-safe bounds.
+ * Stop-loss must stay strictly above commission and at or below 95% of stake.
+ */
+export function clampMultiplierLimitUsd(args: {
+  kind: 'tp' | 'sl';
+  usd: number;
+  stake: number;
+  commission?: number;
+  min?: number;
+  max?: number;
+}): number {
+  const { kind, usd, stake, commission, min, max } = args;
+  const safeUsd = Number.isFinite(usd) ? usd : 0.01;
+  if (kind === 'sl') {
+    const comm = Math.abs(Number.isFinite(commission) ? (commission as number) : 0);
+    const floor = Math.max(0.01, comm + 0.01, min ?? 0.01);
+    const cap = Math.max(floor, Math.min(stake * 0.95, max ?? stake * 0.95));
+    return +Math.max(floor, Math.min(cap, safeUsd)).toFixed(2);
+  }
+  const floor = Math.max(0.01, min ?? 0.01);
+  const cap = Math.max(floor, max ?? 1e9);
+  return +Math.max(floor, Math.min(cap, safeUsd)).toFixed(2);
+}
+
+/**
+ * Classify an MT5-style pending entry order type from direction and price vs current spot.
+ */
+export function classifyPendingOrderType(
+  contractType: 'MULTUP' | 'MULTDOWN',
+  targetPrice: number,
+  currentSpot: number,
+): PendingOrderType | null {
+  if (!Number.isFinite(targetPrice) || !Number.isFinite(currentSpot) || targetPrice <= 0 || currentSpot <= 0) {
+    return null;
+  }
+  if (Math.abs(targetPrice - currentSpot) <= 1e-12) return null;
+  if (contractType === 'MULTUP') {
+    return targetPrice < currentSpot ? 'BUY_LIMIT' : 'BUY_STOP';
+  }
+  return targetPrice > currentSpot ? 'SELL_LIMIT' : 'SELL_STOP';
+}
+
+export function computeRiskReward(tpUsd?: number | null, slUsd?: number | null): number | null {
+  if (tpUsd == null || slUsd == null) return null;
+  if (!Number.isFinite(tpUsd) || !Number.isFinite(slUsd) || tpUsd <= 0 || slUsd <= 0) return null;
+  return +(tpUsd / slUsd).toFixed(2);
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useApp, type Contract } from '../store';
-import { sellContract } from '../hooks';
-import { refreshClosedContracts } from '../controller';
+import { sellContract, useIsMobile } from '../hooks';
+import { refreshClosedContracts, requestCancelPendingOrder } from '../controller';
 import { TRADE_TYPES } from '../lib/tradeTypes';
 import { computeLimitProgress } from '../lib/tradeFocus';
 
@@ -40,11 +40,15 @@ export default function Positions() {
   const currentSymbol = useApp((s) => s.symbol);
   const selectedContractId = useApp((s) => s.selectedContractId);
   const v2Context = useApp((s) => s.v2Context);
+  const pendingOrders = useApp((s) => s.pendingOrders);
+  const positionRules = useApp((s) => s.positionRules);
+  const hostOrdersSupported = useApp((s) => s.hostOrdersSupported);
   const mode = useApp((s) => s.mode);
   const focusContract = useApp((s) => s.focusContract);
   const setInspectedContractId = useApp((s) => s.setInspectedContractId);
+  const phone = useIsMobile();
 
-  const [tab, setTab] = useState<'open' | 'closed'>('open');
+  const [tab, setTab] = useState<'open' | 'pending' | 'closed'>('open');
   const [selling, setSelling] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -54,6 +58,8 @@ export default function Positions() {
   const open = all
     .filter((c) => c.status === 'open' && !c.is_sold)
     .sort((a, b) => (b.date_start ?? 0) - (a.date_start ?? 0));
+  const activePending = pendingOrders.filter((o) => o.status === 'active');
+  const recentPending = pendingOrders.filter((o) => o.status !== 'active');
   const closed = all
     .filter((c) => !(c.status === 'open' && !c.is_sold))
     .sort(
@@ -64,10 +70,10 @@ export default function Positions() {
 
   // 1-second clock while any open contract exists (drives countdown & hold timers)
   useEffect(() => {
-    if (open.length === 0) return;
+    if (open.length === 0 && activePending.length === 0) return;
     const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
     return () => window.clearInterval(id);
-  }, [open.length]);
+  }, [open.length, activePending.length]);
 
   const list = tab === 'open' ? open : closed;
   const total = list.reduce((a, c) => a + (c.profit ?? 0), 0);
@@ -79,6 +85,7 @@ export default function Positions() {
   const handleCardActivate = (c: Contract, live: boolean) => {
     if (live) {
       focusContract(c, { forceTimeframe: true });
+      if (phone) useApp.setState({ panel: 'trade' });
     } else {
       focusContract(c, { inspect: true, forceTimeframe: true });
     }
@@ -102,11 +109,88 @@ export default function Positions() {
         <button className={`tab ${tab === 'open' ? 'on' : ''}`} onClick={() => setTab('open')}>
           Open {open.length}
         </button>
+        {(hostOrdersSupported || pendingOrders.length > 0) && (
+          <button className={`tab ${tab === 'pending' ? 'on' : ''}`} onClick={() => setTab('pending')}>
+            Pending {activePending.length}
+          </button>
+        )}
         <button className={`tab ${tab === 'closed' ? 'on' : ''}`} onClick={() => setTab('closed')}>
           Closed {closed.length}
         </button>
       </div>
       <div className="panel-scroll">
+        {tab === 'pending' && (
+          <>
+            {activePending.length === 0 && recentPending.length === 0 && (
+              <div className="empty">No pending entry orders. Switch Multipliers to <b>Pending Entry</b> to set Buy/Sell Limit &amp; Stop levels.</div>
+            )}
+            {activePending.map((po) => {
+              const expSec = po.expires_at ? Math.max(0, Math.floor((new Date(po.expires_at).getTime() - nowSec * 1000) / 1000)) : null;
+              return (
+                <div
+                  key={po.id}
+                  role="button"
+                  tabIndex={0}
+                  className="pos-card"
+                  onClick={() => {
+                    useApp.setState({ symbol: po.symbol, proposals: {} });
+                    if (phone) useApp.setState({ panel: 'trade' });
+                  }}
+                >
+                  <div className="top">
+                    <span className="pos-title-wrap">
+                      <span className="pos-chip pos-chip--v2">{po.order_type.replace('_', ' ')}</span>
+                      <span className="pos-chip pos-chip--mult">x{po.multiplier}</span>
+                    </span>
+                    <span className="num" style={{ fontWeight: 600 }}>@ {po.target_price}</span>
+                  </div>
+                  <div className="meta">
+                    <span>{name(po.symbol)}</span>
+                    <span className="num">{po.stake.toFixed(2)} {currency}</span>
+                  </div>
+                  <div className="meta num">
+                    <span className="down-t">{po.stop_loss != null ? `SL -${Number(po.stop_loss).toFixed(2)}` : 'No SL'}</span>
+                    <span className="hint">{expSec != null ? `${fmtElapsed(expSec)} left` : 'GTC'}</span>
+                    <span className="up-t">{po.take_profit != null ? `TP +${Number(po.take_profit).toFixed(2)}` : 'No TP'}</span>
+                  </div>
+                  <div className="pos-actions">
+                    <button
+                      type="button"
+                      className="close-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestCancelPendingOrder(po.id);
+                      }}
+                    >
+                      Cancel Order
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {recentPending.length > 0 && (
+              <>
+                <div className="hint" style={{ marginTop: 6 }}>Recent triggered / closed orders</div>
+                {recentPending.slice(0, 8).map((po) => (
+                  <div key={po.id} className="pos-card">
+                    <div className="top">
+                      <span className="pos-title-wrap">
+                        <span>{po.order_type.replace('_', ' ')}</span>
+                        <span className="pos-chip">{po.status.toUpperCase()}</span>
+                      </span>
+                      <span className="num">@ {po.target_price}</span>
+                    </div>
+                    <div className="meta">
+                      <span>{name(po.symbol)}</span>
+                      <span className="num">{po.contract_id ? `#${po.contract_id}` : po.error_message || po.status}</span>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </>
+        )}
+
         {tab === 'open' && list.length > 0 && (
           <div className="sum">
             <span>Open P/L</span>
@@ -143,7 +227,7 @@ export default function Positions() {
           </div>
         )}
 
-        {list.length === 0 && (
+        {tab !== 'pending' && list.length === 0 && (
           <div className="empty">
             {mode !== 'authed'
               ? 'Log in to see your positions.'
@@ -153,7 +237,7 @@ export default function Positions() {
           </div>
         )}
 
-        {list.map((c) => {
+        {tab !== 'pending' && list.map((c) => {
           const pl = c.profit ?? 0;
           const stake = c.buy_price ?? 0;
           const roi = stake > 0 ? (pl / stake) * 100 : 0;
@@ -163,6 +247,7 @@ export default function Positions() {
           const tickProg = c.tick_count ? Math.min(100, ((c.tick_passed ?? 0) / c.tick_count) * 100) : null;
           const limits = live ? computeLimitProgress(c) : null;
           const v2Meta = v2Context?.tradesByContractId?.[String(c.contract_id)];
+          const rule = live ? positionRules[String(c.contract_id)] : undefined;
 
           const entryStr = c.entry_spot_display_value ?? (c.entry_spot != null ? String(c.entry_spot) : null);
           const curStr = live
@@ -208,6 +293,13 @@ export default function Positions() {
                   {c.multiplier && <span className="pos-chip pos-chip--mult">x{c.multiplier}</span>}
                   {c.growth_rate != null && (
                     <span className="pos-chip pos-chip--mult">{Math.round(c.growth_rate * 100)}%</span>
+                  )}
+                  {rule && (rule.break_even_enabled || rule.trailing_stop_enabled) && (
+                    <span className="pos-chip pos-chip--v2" title="Server Auto-Protect Active">
+                      {rule.break_even_enabled ? (rule.break_even_armed ? 'BE✓' : 'BE') : ''}
+                      {rule.break_even_enabled && rule.trailing_stop_enabled ? '+' : ''}
+                      {rule.trailing_stop_enabled ? 'TR' : ''}
+                    </span>
                   )}
                 </span>
                 <span className={`pl num ${pl >= 0 ? 'up-t' : 'down-t'}`}>

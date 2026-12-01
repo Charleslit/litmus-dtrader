@@ -18,7 +18,16 @@ vi.hoisted(() => {
   g.document = g.document || { documentElement: { dataset: {}, style: {} } };
 });
 
-import { computeLimitProgress, parseSymbolFromShortcode, pickSmartChartView } from './tradeFocus';
+import {
+  classifyPendingOrderType,
+  clampMultiplierLimitUsd,
+  computeLimitProgress,
+  computeRiskReward,
+  multiplierLimitUsdToPrice,
+  parseSymbolFromShortcode,
+  pickSmartChartView,
+  priceToMultiplierLimitUsd,
+} from './tradeFocus';
 import { useApp, type Contract } from '../store';
 
 describe('parseSymbolFromShortcode', () => {
@@ -275,5 +284,57 @@ describe('store focus, chart prefs, and contract merging', () => {
     expect(merged.sell_price).toBe(28);
     expect(merged.profit).toBe(8);
     expect(merged.shortcode).toBe('MULTUP_FRXEURUSD_20_200_1700000000');
+  });
+});
+
+describe('MT5 price <-> USD conversion & pending orders', () => {
+  it('converts TP and SL price levels cleanly for MULTUP with commission round-trip', () => {
+    const args = { entrySpot: 100, stake: 50, multiplier: 100, commission: 0.2, isDown: false };
+    // +1% spot move on $50 x100 = $50 gross, - $0.20 comm = $49.80 TP
+    const tpUsd = priceToMultiplierLimitUsd({ ...args, kind: 'tp', targetPrice: 101 });
+    expect(tpUsd).toBe(49.8);
+    expect(multiplierLimitUsdToPrice({ ...args, kind: 'tp', usd: tpUsd! })).toBeCloseTo(101, 6);
+
+    // -0.5% spot move on $50 x100 = $25 gross, + $0.20 comm = $25.20 SL
+    const slUsd = priceToMultiplierLimitUsd({ ...args, kind: 'sl', targetPrice: 99.5 });
+    expect(slUsd).toBe(25.2);
+    expect(multiplierLimitUsdToPrice({ ...args, kind: 'sl', usd: slUsd! })).toBeCloseTo(99.5, 6);
+
+    // Wrong side returns null
+    expect(priceToMultiplierLimitUsd({ ...args, kind: 'tp', targetPrice: 99 })).toBeNull();
+    expect(priceToMultiplierLimitUsd({ ...args, kind: 'sl', targetPrice: 101 })).toBeNull();
+  });
+
+  it('converts TP and SL price levels cleanly for MULTDOWN with commission round-trip', () => {
+    const args = { entrySpot: 200, stake: 20, multiplier: 200, commission: 0.1, isDown: true };
+    const tpPrice = multiplierLimitUsdToPrice({ ...args, kind: 'tp', usd: 15 });
+    expect(tpPrice).not.toBeNull();
+    expect(tpPrice!).toBeLessThan(200);
+    expect(priceToMultiplierLimitUsd({ ...args, kind: 'tp', targetPrice: tpPrice! })).toBeCloseTo(15, 2);
+
+    const slPrice = multiplierLimitUsdToPrice({ ...args, kind: 'sl', usd: 8 });
+    expect(slPrice).not.toBeNull();
+    expect(slPrice!).toBeGreaterThan(200);
+    expect(priceToMultiplierLimitUsd({ ...args, kind: 'sl', targetPrice: slPrice! })).toBeCloseTo(8, 2);
+  });
+
+  it('clamps SL strictly above commission and <= 95% of stake', () => {
+    expect(clampMultiplierLimitUsd({ kind: 'sl', usd: 0.05, stake: 10, commission: 0.15 })).toBe(0.16);
+    expect(clampMultiplierLimitUsd({ kind: 'sl', usd: 9.99, stake: 10, commission: 0.15 })).toBe(9.5);
+    expect(clampMultiplierLimitUsd({ kind: 'tp', usd: 0, stake: 10 })).toBe(0.01);
+  });
+
+  it('classifies all four MT5 pending order types accurately', () => {
+    expect(classifyPendingOrderType('MULTUP', 99.5, 100)).toBe('BUY_LIMIT');
+    expect(classifyPendingOrderType('MULTUP', 100.5, 100)).toBe('BUY_STOP');
+    expect(classifyPendingOrderType('MULTDOWN', 100.5, 100)).toBe('SELL_LIMIT');
+    expect(classifyPendingOrderType('MULTDOWN', 99.5, 100)).toBe('SELL_STOP');
+    expect(classifyPendingOrderType('MULTUP', 100, 100)).toBeNull();
+  });
+
+  it('computes R:R ratio when positive TP and SL exist', () => {
+    expect(computeRiskReward(10, 5)).toBe(2);
+    expect(computeRiskReward(15, 5)).toBe(3);
+    expect(computeRiskReward(0, 5)).toBeNull();
   });
 });

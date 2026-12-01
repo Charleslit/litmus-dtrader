@@ -1,9 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useApp, setParams } from '../store';
+import { useApp, setParams, toast } from '../store';
 import { useTradeType, useContractRows, useBuy, useProposals, useParamGuards, useIsMobile, usePayoutChoices, useStakeLimits } from '../hooks';
+import { requestCreatePendingOrder } from '../controller';
 import { durationLimits, formatDur, UNIT_SECONDS, type DurUnit } from '../lib/tradeTypes';
 import { lastDigit, pipDecimals } from '../lib/markets';
+import {
+  classifyPendingOrderType,
+  clampMultiplierLimitUsd,
+  computeRiskReward,
+  multiplierLimitUsdToPrice,
+  priceToMultiplierLimitUsd,
+} from '../lib/tradeFocus';
 import { IconInfo } from './Icons';
 import AutomatePanel from './AutomatePanel';
 import { useBot } from '../automate';
@@ -87,6 +95,7 @@ export function DurationField() {
 // ---------------------------------------------------------------- stake
 export function StakeField({ label = 'Stake' }: { label?: string } = {}) {
   const stake = useApp((s) => s.params.stake);
+  const balance = useApp((s) => s.balance);
   const currency = useApp((s) => s.currency);
   // Limits come from Deriv (they differ per market, e.g. Turbos 0.09 on Vol 10, 0.28 on Vol 100 1s).
   // Unknown until Deriv answers: no made-up floor.
@@ -96,9 +105,31 @@ export function StakeField({ label = 'Stake' }: { label?: string } = {}) {
   const bad = (lim.min != null && stake < lim.min) || (max != null && stake > max);
   const [txt, setTxt] = useState<string | null>(null);
   const bump = (d: number) => setParams({ stake: Math.max(min, +(stake + d).toFixed(2)) });
+  const setPct = (pct: number) => {
+    if (balance == null || balance <= 0) return;
+    const raw = +(balance * pct).toFixed(2);
+    const clamped = max != null ? Math.min(max, Math.max(min, raw)) : Math.max(min, raw);
+    setParams({ stake: +clamped.toFixed(2) });
+    setTxt(null);
+  };
   return (
     <div className={`field ${bad ? 'err' : ''}`}>
-      <label htmlFor="stake-in">{label} ({currency})</label>
+      <div className="tp-label-row">
+        <label htmlFor="stake-in">{label} ({currency})</label>
+        {balance != null && balance > 0 && (
+          <div className="tp-mini-chips" aria-label="Stake percentage presets">
+            {[0.01, 0.02, 0.05].map((pct) => {
+              const target = max != null ? Math.min(max, Math.max(min, +(balance * pct).toFixed(2))) : Math.max(min, +(balance * pct).toFixed(2));
+              const active = Math.abs(stake - target) < 0.02;
+              return (
+                <button key={pct} type="button" className={`tp-mini-chip${active ? ' on' : ''}`} onClick={() => setPct(pct)}>
+                  {Math.round(pct * 100)}%
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
       <div className="stepper">
         <button aria-label="Decrease stake" onClick={() => bump(stake > 10 ? -5 : -1)}>−</button>
         <input id="stake-in" type="text" inputMode="decimal" className="num" value={txt ?? String(stake)}
@@ -210,30 +241,258 @@ export function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boo
   );
 }
 
+export function PendingEntryFields() {
+  const tt = useTradeType();
+  const hostOrdersSupported = useApp((s) => s.hostOrdersSupported);
+  const embedded = useApp((s) => s.embedded);
+  const orderMode = useApp((s) => s.orderMode);
+  const setOrderMode = useApp((s) => s.setOrderMode);
+  const pendingEntryPrice = useApp((s) => s.pendingEntryPrice);
+  const setPendingEntryPrice = useApp((s) => s.setPendingEntryPrice);
+  const pendingExpiryMin = useApp((s) => s.pendingExpiryMin);
+  const setPendingExpiryMin = useApp((s) => s.setPendingExpiryMin);
+  const previewDir = useApp((s) => s.previewDir);
+  const pip = useApp((s) => s.pip);
+  const ticks = useApp((s) => s.ticks);
+  const dec = pipDecimals(pip);
+  const spot = ticks[ticks.length - 1]?.quote;
+  const [priceTxt, setPriceTxt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tt.id !== 'multiplier' && orderMode !== 'market') {
+      setOrderMode('market');
+    }
+  }, [tt.id, orderMode, setOrderMode]);
+
+  if (tt.id !== 'multiplier') return null;
+  if (!hostOrdersSupported && !embedded) return null;
+
+  const switchMode = (next: 'market' | 'pending') => {
+    setOrderMode(next);
+    if (next === 'pending' && spot != null && pendingEntryPrice == null) {
+      const offset = previewDir === 'down' ? 1.0015 : 0.9985;
+      setPendingEntryPrice(Number((spot * offset).toFixed(dec)));
+    }
+  };
+
+  const shownPrice = pendingEntryPrice != null ? pendingEntryPrice : spot != null ? Number((spot * 0.9985).toFixed(dec)) : 0;
+  const upType = spot && shownPrice ? classifyPendingOrderType('MULTUP', shownPrice, spot) : null;
+  const downType = spot && shownPrice ? classifyPendingOrderType('MULTDOWN', shownPrice, spot) : null;
+  const expiryOpts: Array<[number | null, string]> = [
+    [60, '1h'],
+    [240, '4h'],
+    [1440, '24h'],
+    [null, 'GTC'],
+  ];
+
+  return (
+    <div className="tp-order-box">
+      <div className="seg" role="tablist" aria-label="Order execution mode">
+        <button role="tab" aria-selected={orderMode === 'market'} className={orderMode === 'market' ? 'on' : ''} onClick={() => switchMode('market')}>
+          Market
+        </button>
+        <button role="tab" aria-selected={orderMode === 'pending'} className={orderMode === 'pending' ? 'on' : ''} onClick={() => switchMode('pending')}>
+          Pending Entry
+        </button>
+      </div>
+      {orderMode === 'pending' && (
+        <div className="tp-pending-body">
+          <div className="field">
+            <div className="tp-label-row">
+              <label htmlFor="entry-price-in">Target Entry Price</label>
+              <span className="tp-badge-worker">24/7 Worker</span>
+            </div>
+            <input
+              id="entry-price-in"
+              type="text"
+              inputMode="decimal"
+              className="num"
+              value={priceTxt ?? (pendingEntryPrice != null ? pendingEntryPrice.toFixed(dec) : '')}
+              placeholder={spot != null ? spot.toFixed(dec) : 'Enter price'}
+              onChange={(e) => {
+                setPriceTxt(e.target.value);
+                const n = Number(e.target.value);
+                if (Number.isFinite(n) && n > 0) setPendingEntryPrice(n);
+              }}
+              onBlur={() => setPriceTxt(null)}
+            />
+            <div className="hint">
+              Drag the amber <b>ENTRY</b> line on the chart
+              {(upType || downType) ? ` · Up: ${upType || '—'} / Down: ${downType || '—'}` : ''}
+            </div>
+          </div>
+          <div className="tp-exp-row">
+            <span className="lbl">Expiry</span>
+            <div className="tp-mini-chips">
+              {expiryOpts.map(([mins, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={`tp-mini-chip${pendingExpiryMin === mins ? ' on' : ''}`}
+                  onClick={() => setPendingExpiryMin(mins)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RiskFields() {
   const tt = useTradeType();
   const p = useApp((s) => s.params);
   const currency = useApp((s) => s.currency);
+  const tpSlInputMode = useApp((s) => s.tpSlInputMode);
+  const setTpSlInputMode = useApp((s) => s.setTpSlInputMode);
+  const previewDir = useApp((s) => s.previewDir);
+  const setPreviewDir = useApp((s) => s.setPreviewDir);
+  const orderMode = useApp((s) => s.orderMode);
+  const pendingEntryPrice = useApp((s) => s.pendingEntryPrice);
+  const ticks = useApp((s) => s.ticks);
+  const pip = useApp((s) => s.pip);
+  const proposals = useApp((s) => s.proposals);
+  const isMult = tt.id === 'multiplier';
+  const dec = pipDecimals(pip);
+  const spot = ticks[ticks.length - 1]?.quote;
+  const refEntry = isMult && orderMode === 'pending' && pendingEntryPrice ? pendingEntryPrice : spot;
+  const isDown = previewDir === 'down';
+  const commission = Math.abs(proposals[isDown ? 'down' : 'up']?.commission ?? proposals.up?.commission ?? 0);
+
+  const [tpPriceTxt, setTpPriceTxt] = useState<string | null>(null);
+  const [slPriceTxt, setSlPriceTxt] = useState<string | null>(null);
+
+  const rr = isMult && p.tpOn && p.slOn ? computeRiskReward(p.tp, p.sl) : null;
+  const derivedTpPrice =
+    isMult && refEntry && p.tpOn
+      ? multiplierLimitUsdToPrice({ kind: 'tp', usd: p.tp, entrySpot: refEntry, stake: p.stake, multiplier: p.multiplier, commission, isDown })
+      : null;
+  const derivedSlPrice =
+    isMult && refEntry && p.slOn
+      ? multiplierLimitUsdToPrice({ kind: 'sl', usd: p.sl, entrySpot: refEntry, stake: p.stake, multiplier: p.multiplier, commission, isDown })
+      : null;
+
+  const applyRR = (ratio: number) => {
+    const baseSl = clampMultiplierLimitUsd({ kind: 'sl', usd: p.slOn && p.sl > 0 ? p.sl : +(p.stake * 0.5).toFixed(2), stake: p.stake, commission });
+    const nextTp = +(baseSl * ratio).toFixed(2);
+    setParams({ slOn: true, sl: baseSl, tpOn: true, tp: nextTp });
+    setTpPriceTxt(null);
+    setSlPriceTxt(null);
+  };
+
   return (
     <>
+      {isMult && (tt.takeProfit || tt.stopLoss) && (
+        <div className="tp-risk-head">
+          <div className="tp-mini-chips" aria-label="TP/SL input mode">
+            <button type="button" className={`tp-mini-chip${tpSlInputMode === 'usd' ? ' on' : ''}`} onClick={() => { setTpSlInputMode('usd'); setTpPriceTxt(null); setSlPriceTxt(null); }}>
+              USD
+            </button>
+            <button type="button" className={`tp-mini-chip${tpSlInputMode === 'price' ? ' on' : ''}`} onClick={() => { setTpSlInputMode('price'); setTpPriceTxt(null); setSlPriceTxt(null); }}>
+              Price
+            </button>
+          </div>
+          <div className="tp-mini-chips" aria-label="Chart ruler direction">
+            <button type="button" className={`tp-mini-chip${previewDir === 'up' ? ' on' : ''}`} onClick={() => setPreviewDir('up')} title="Project chart TP/SL lines for Up">
+              Up ▲
+            </button>
+            <button type="button" className={`tp-mini-chip${previewDir === 'down' ? ' on' : ''}`} onClick={() => setPreviewDir('down')} title="Project chart TP/SL lines for Down">
+              Down ▼
+            </button>
+          </div>
+          {rr != null && <span className="tp-rr-badge num">1:{rr}</span>}
+        </div>
+      )}
+
+      {isMult && (
+        <div className="tp-rr-row">
+          <span className="hint">R:R presets</span>
+          <div className="tp-mini-chips">
+            {[1, 2, 3].map((r) => (
+              <button key={r} type="button" className="tp-mini-chip" onClick={() => applyRR(r)}>
+                1:{r}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {tt.takeProfit && (
         <div>
           <Switch label="Take profit" on={p.tpOn} onChange={(v) => setParams({ tpOn: v })} />
           {p.tpOn && (
             <div className="field" style={{ marginTop: 6 }}>
-              <label htmlFor="tp-in">Take profit ({currency})</label>
-              <input id="tp-in" type="number" inputMode="decimal" className="num" value={p.tp} min={0.1} step={0.5} onChange={(e) => setParams({ tp: Number(e.target.value) })} />
+              {isMult && tpSlInputMode === 'price' ? (
+                <>
+                  <label htmlFor="tp-price-in">Take profit price</label>
+                  <input
+                    id="tp-price-in"
+                    type="text"
+                    inputMode="decimal"
+                    className="num"
+                    value={tpPriceTxt ?? (derivedTpPrice != null ? derivedTpPrice.toFixed(dec) : '')}
+                    placeholder={refEntry ? refEntry.toFixed(dec) : 'Price'}
+                    onChange={(e) => {
+                      setTpPriceTxt(e.target.value);
+                      const pr = Number(e.target.value);
+                      if (refEntry && Number.isFinite(pr) && pr > 0) {
+                        const usd = priceToMultiplierLimitUsd({ kind: 'tp', targetPrice: pr, entrySpot: refEntry, stake: p.stake, multiplier: p.multiplier, commission, isDown });
+                        if (usd != null) setParams({ tp: clampMultiplierLimitUsd({ kind: 'tp', usd, stake: p.stake }) });
+                      }
+                    }}
+                    onBlur={() => setTpPriceTxt(null)}
+                  />
+                  <div className="hint num">≈ +{p.tp.toFixed(2)} {currency}</div>
+                </>
+              ) : (
+                <>
+                  <label htmlFor="tp-in">Take profit ({currency})</label>
+                  <input id="tp-in" type="number" inputMode="decimal" className="num" value={p.tp} min={0.1} step={0.5} onChange={(e) => setParams({ tp: Number(e.target.value) })} />
+                  {derivedTpPrice != null && <div className="hint num">≈ @ {derivedTpPrice.toFixed(dec)}</div>}
+                </>
+              )}
             </div>
           )}
         </div>
       )}
+
       {tt.stopLoss && (
         <div>
           <Switch label="Stop loss" on={p.slOn} onChange={(v) => setParams({ slOn: v })} />
           {p.slOn && (
             <div className="field" style={{ marginTop: 6 }}>
-              <label htmlFor="sl-in">Stop loss ({currency})</label>
-              <input id="sl-in" type="number" inputMode="decimal" className="num" value={p.sl} min={0.1} step={0.5} onChange={(e) => setParams({ sl: Number(e.target.value) })} />
+              {isMult && tpSlInputMode === 'price' ? (
+                <>
+                  <label htmlFor="sl-price-in">Stop loss price</label>
+                  <input
+                    id="sl-price-in"
+                    type="text"
+                    inputMode="decimal"
+                    className="num"
+                    value={slPriceTxt ?? (derivedSlPrice != null ? derivedSlPrice.toFixed(dec) : '')}
+                    placeholder={refEntry ? refEntry.toFixed(dec) : 'Price'}
+                    onChange={(e) => {
+                      setSlPriceTxt(e.target.value);
+                      const pr = Number(e.target.value);
+                      if (refEntry && Number.isFinite(pr) && pr > 0) {
+                        const usd = priceToMultiplierLimitUsd({ kind: 'sl', targetPrice: pr, entrySpot: refEntry, stake: p.stake, multiplier: p.multiplier, commission, isDown });
+                        if (usd != null) setParams({ sl: clampMultiplierLimitUsd({ kind: 'sl', usd, stake: p.stake, commission }) });
+                      }
+                    }}
+                    onBlur={() => setSlPriceTxt(null)}
+                  />
+                  <div className="hint num">≈ -{p.sl.toFixed(2)} {currency}</div>
+                </>
+              ) : (
+                <>
+                  <label htmlFor="sl-in">Stop loss ({currency})</label>
+                  <input id="sl-in" type="number" inputMode="decimal" className="num" value={p.sl} min={0.1} step={0.5} onChange={(e) => setParams({ sl: Number(e.target.value) })} />
+                  {derivedSlPrice != null && <div className="hint num">≈ @ {derivedSlPrice.toFixed(dec)}</div>}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -322,6 +581,7 @@ export function ContractFields({ stakeLabel }: { stakeLabel?: string }) {
   const ppp = usePayoutChoices();
   return (
     <>
+        <PendingEntryFields />
         {tt.barrier === 'digit' && <DigitField />}
         {tt.duration && <DurationField />}
         {tt.barrier === 'offset' && <OffsetBarrierField />}
@@ -387,6 +647,7 @@ function PhoneContractFields() {
       <span className="val num">{value}</span>
     </button>
   );
+
   const barrierLabel = tt.id === 'vanillas' ? 'Strike' : ppp ? 'Per point' : 'Barrier';
   const barrierValue = tt.barrier === 'offset' ? p.barrierOffset || 'Set' : tt.barrier === 'choices' ? p.barrierChoice || 'Set' : String(p.payoutPerPoint);
   const riskValue = [tt.takeProfit ? `TP ${p.tpOn ? p.tp : 'off'}` : '', tt.stopLoss ? `SL ${p.slOn ? p.sl : 'off'}` : ''].filter(Boolean).join(' · ');
@@ -395,6 +656,7 @@ function PhoneContractFields() {
   return (
     <>
       {tt.barrier === 'digit' && <DigitField />}
+      <PendingEntryFields />
       <div className="pcards">
         {tt.duration && <DurationField />}
         {hasBarrier && card('barrier', barrierLabel, barrierValue)}
@@ -464,25 +726,94 @@ function BuyArea({ buy }: { buy: (side: string) => void }) {
   const currency = useApp((s) => s.currency);
   const mode = useApp((s) => s.mode);
   const buying = useApp((s) => s.buying);
+  const symbol = useApp((s) => s.symbol);
+  const ticks = useApp((s) => s.ticks);
+  const pip = useApp((s) => s.pip);
+  const orderMode = useApp((s) => s.orderMode);
+  const pendingEntryPrice = useApp((s) => s.pendingEntryPrice);
+  const pendingExpiryMin = useApp((s) => s.pendingExpiryMin);
+  const hostOrdersSupported = useApp((s) => s.hostOrdersSupported);
+  const setPreviewDir = useApp((s) => s.setPreviewDir);
   const marketOpen = useMarketOpen();
   const err = Object.values(proposals).find((x) => x.error)?.error;
   const notOffered = rows.length === 0 && useApp.getState().contractsFor.length > 0;
+  const spot = ticks[ticks.length - 1]?.quote;
+  const dec = pipDecimals(pip);
+  const isPendingMult = tt.id === 'multiplier' && orderMode === 'pending' && hostOrdersSupported;
+
+  const placePending = (sideKey: string) => {
+    const ct = sideKey === 'down' ? 'MULTDOWN' : 'MULTUP';
+    const targetPrice = pendingEntryPrice;
+    if (!targetPrice || !spot) {
+      toast({ tone: 'error', title: 'Set a target entry price' });
+      return;
+    }
+    const orderType = classifyPendingOrderType(ct, targetPrice, spot);
+    if (!orderType) {
+      toast({ tone: 'error', title: 'Entry price must differ from live spot' });
+      return;
+    }
+    const expiresAt = pendingExpiryMin != null ? new Date(Date.now() + pendingExpiryMin * 60_000).toISOString() : null;
+    const tp = p.tpOn && p.tp > 0 ? +p.tp.toFixed(2) : null;
+    const sl = p.slOn && p.sl > 0 ? clampMultiplierLimitUsd({ kind: 'sl', usd: p.sl, stake: p.stake }) : null;
+    requestCreatePendingOrder({
+      symbol,
+      contract_type: ct,
+      order_type: orderType,
+      target_price: targetPrice,
+      stake: p.stake,
+      multiplier: p.multiplier,
+      take_profit: tp,
+      stop_loss: sl,
+      expires_at: expiresAt,
+    });
+    toast({ tone: 'info', title: `Sending ${orderType.replace('_', ' ')}`, body: `@ ${targetPrice.toFixed(dec)}` }, 2200);
+  };
+
   return (
       <div className="buy-area">
         {err && <div className="buy-err" role="alert">{err}</div>}
         {tt.sides.map((side) => {
           const pv = proposals[side.key];
           const ret = pv?.payout && pv.askPrice ? ((pv.payout - pv.askPrice) / pv.askPrice) * 100 : null;
-          const disabled = !marketOpen || !!buying || !pv?.id || notOffered;
+          const pendingType =
+            isPendingMult && spot && pendingEntryPrice
+              ? classifyPendingOrderType(side.key === 'down' ? 'MULTDOWN' : 'MULTUP', pendingEntryPrice, spot)
+              : null;
+          const disabled = isPendingMult
+            ? !marketOpen || !pendingType || notOffered || mode !== 'authed'
+            : !marketOpen || !!buying || !pv?.id || notOffered;
           const tone = tt.sides.length === 1 ? 'neutral' : side.tone;
           return (
-            <button key={side.key} className={`buy-btn ${tone}`} disabled={disabled} onClick={() => buy(side.key)}>
+            <button
+              key={side.key}
+              className={`buy-btn ${tone}`}
+              disabled={disabled}
+              onMouseEnter={() => tt.id === 'multiplier' && setPreviewDir(side.key === 'down' ? 'down' : 'up')}
+              onClick={() => (isPendingMult ? placePending(side.key) : buy(side.key))}
+            >
               <span className="l">
-                <span>{buying === side.key ? 'Buying…' : side.label}</span>
-                <small>{mode === 'authed' ? `Stake ${money(pv?.askPrice ?? p.stake, currency)}` : 'Log in to trade'}</small>
+                <span>
+                  {isPendingMult
+                    ? pendingType
+                      ? pendingType.replace('_', ' ')
+                      : `Pending ${side.label}`
+                    : buying === side.key
+                      ? 'Buying…'
+                      : side.label}
+                </span>
+                <small>
+                  {isPendingMult && pendingEntryPrice
+                    ? `@ ${pendingEntryPrice.toFixed(dec)} · ${p.stake} ${currency} x${p.multiplier}`
+                    : mode === 'authed'
+                      ? `Stake ${money(pv?.askPrice ?? p.stake, currency)}`
+                      : 'Log in to trade'}
+                </small>
               </span>
               <span className="r">
-                {pv?.payout ? (
+                {isPendingMult ? (
+                  <small>Worker trigger</small>
+                ) : pv?.payout ? (
                   <>
                     <small>Payout</small>
                     <b className="num">{money(pv.payout, currency)}</b>

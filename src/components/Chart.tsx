@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   createChart, ColorType, LineStyle, CrosshairMode,
   type IChartApi, type ISeriesApi, type IPriceLine, type UTCTimestamp, type SeriesMarker, type Time,
 } from 'lightweight-charts';
-import { useApp, type Contract } from '../store';
-import { sellContract, useIsMobile, useTradeType } from '../hooks';
+import { setParams, toast, useApp, type Contract } from '../store';
+import { quickBuyFromProposal, sellContract, updateContractLimits, useIsMobile, useTradeType } from '../hooks';
+import { fetchContractSnapshot, requestCancelPendingOrder } from '../controller';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
-import { computeLimitProgress, type ChartKind } from '../lib/tradeFocus';
+import {
+  clampMultiplierLimitUsd,
+  computeLimitProgress,
+  computeRiskReward,
+  multiplierLimitUsdToPrice,
+  priceToMultiplierLimitUsd,
+  type ChartKind,
+} from '../lib/tradeFocus';
 import { TradeZonesPrimitive, type ClosedTradeRayData } from './TradeZonesPrimitive';
 import { bollinger, describeTrend, ema, rsi, sma, scoreSmartRead, smartRead, supportResistance, trendChannel } from '../lib/indicators';
 import './ChartOverlays.css';
@@ -144,6 +152,9 @@ export default function Chart() {
   const [fitLimits, setFitLimits] = useState(true);
   const [hudNow, setHudNow] = useState(() => Math.floor(Date.now() / 1000));
   const [hudClosing, setHudClosing] = useState(false);
+  const [mobileOpenDrop, setMobileOpenDrop] = useState(false);
+  const [hudExpandedMobile, setHudExpandedMobile] = useState(false);
+  const [tighteningSl, setTighteningSl] = useState(false);
   const kind = useApp((s) => s.chartKind);
   const interval = useApp((s) => s.chartInterval);
   const setKind = useApp((s) => s.setChartKind);
@@ -154,6 +165,17 @@ export default function Chart() {
   const v2Context = useApp((s) => s.v2Context);
   const symbols = useApp((s) => s.symbols);
   const currency = useApp((s) => s.currency);
+  const embedded = useApp((s) => s.embedded);
+  const chartMax = useApp((s) => s.chartMax);
+  const setChartMax = useApp((s) => s.setChartMax);
+  const mobileOneClickBar = useApp((s) => s.mobileOneClickBar);
+  const setMobileOneClickBar = useApp((s) => s.setMobileOneClickBar);
+  const pendingOrders = useApp((s) => s.pendingOrders);
+  const positionRules = useApp((s) => s.positionRules);
+  const orderMode = useApp((s) => s.orderMode);
+  const pendingEntryPrice = useApp((s) => s.pendingEntryPrice);
+  const setPendingEntryPrice = useApp((s) => s.setPendingEntryPrice);
+  const previewDir = useApp((s) => s.previewDir);
   const [bars, setBars] = useState<{ time: number; open: number; high: number; low: number; close: number }[]>([]);
   const theme = useApp((s) => s.theme);
   const ticks = useApp((s) => s.ticks);
@@ -161,11 +183,33 @@ export default function Chart() {
   const symbol = useApp((s) => s.symbol);
   const contracts = useApp((s) => s.contracts);
   const proposals = useApp((s) => s.proposals);
+  const buying = useApp((s) => s.buying);
   const api = useApp((s) => s.api);
   const status = useApp((s) => s.status);
   const tt = useTradeType();
   const panelIsTrade = useApp((s) => s.panel === 'trade');
+  const params = useApp((s) => s.params);
   const decimals = pipDecimals(pip);
+
+  type DragState = {
+    kind: 'live-tp' | 'live-sl' | 'pre-tp' | 'pre-sl' | 'pre-entry';
+    price: number;
+    usd?: number;
+    contractId?: number;
+    y: number;
+  };
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const dragRef = useRef<{
+    kind: DragState['kind'];
+    contractId?: number;
+    entrySpot: number;
+    stake: number;
+    multiplier: number;
+    commission: number;
+    isDown: boolean;
+    pointerId: number;
+  } | null>(null);
+  const [handleYs, setHandleYs] = useState<Record<string, number>>({});
   // Tick data can't be drawn as bars: 1 tick is greyed out for those kinds, and an old
   // saved "1 tick" falls back to 1-minute bars (the menu shows that, see below).
   const barKind = isBarKind(kind);
@@ -347,6 +391,94 @@ export default function Chart() {
     return openOnSymbol[0];
   }, [openOnSymbol, selectedContractId]);
 
+  const symbolPendingOrders = useMemo(
+    () => pendingOrders.filter((o) => o.symbol === symbol && o.status === 'active'),
+    [pendingOrders, symbol],
+  );
+
+  // Derived handle metadata for draggable TP/SL/Entry controls on the chart
+  const handleModel = useMemo(() => {
+    const focusedIsMult = Boolean(focusedContract && /^MULT(UP|DOWN)$/i.test(focusedContract.contract_type) && focusedContract.entry_spot);
+    if (focusedIsMult && focusedContract && focusedContract.entry_spot && !(panelIsTrade && tt.id === 'multiplier' && orderMode === 'pending')) {
+      const isDown = /^MULTDOWN$/i.test(focusedContract.contract_type);
+      const lim = computeLimitProgress(focusedContract);
+      const entrySpot = focusedContract.entry_spot;
+      const stake = focusedContract.buy_price || 1;
+      const multiplier = focusedContract.multiplier || params.multiplier || 100;
+      const commission = Math.abs(focusedContract.commission ?? 0);
+      const tpPrice =
+        dragState?.kind === 'live-tp' && dragState.contractId === focusedContract.contract_id
+          ? dragState.price
+          : lim.tpPrice;
+      const slPrice =
+        dragState?.kind === 'live-sl' && dragState.contractId === focusedContract.contract_id
+          ? dragState.price
+          : lim.slPrice;
+      const tpUsd =
+        dragState?.kind === 'live-tp' && dragState.usd != null ? dragState.usd : lim.tpAmount;
+      const slUsd =
+        dragState?.kind === 'live-sl' && dragState.usd != null ? dragState.usd : lim.slAmount;
+      return {
+        mode: 'live' as const,
+        contract: focusedContract,
+        entrySpot,
+        stake,
+        multiplier,
+        commission,
+        isDown,
+        tpPrice,
+        slPrice,
+        tpUsd,
+        slUsd,
+        rr: computeRiskReward(tpUsd, slUsd),
+      };
+    }
+
+    if (panelIsTrade && tt.id === 'multiplier') {
+      const isPending = orderMode === 'pending';
+      const isDown = previewDir === 'down';
+      const entrySpot =
+        dragState?.kind === 'pre-entry'
+          ? dragState.price
+          : isPending && pendingEntryPrice
+            ? pendingEntryPrice
+            : lastQuote;
+      if (entrySpot && entrySpot > 0) {
+        const stake = params.stake;
+        const multiplier = params.multiplier;
+        const commission = Math.abs(proposals[isDown ? 'down' : 'up']?.commission ?? proposals.up?.commission ?? 0);
+        const tpPrice =
+          dragState?.kind === 'pre-tp'
+            ? dragState.price
+            : params.tpOn && params.tp > 0
+              ? (multiplierLimitUsdToPrice({ kind: 'tp', usd: params.tp, entrySpot, stake, multiplier, commission, isDown }) ?? undefined)
+              : undefined;
+        const slPrice =
+          dragState?.kind === 'pre-sl'
+            ? dragState.price
+            : params.slOn && params.sl > 0
+              ? (multiplierLimitUsdToPrice({ kind: 'sl', usd: params.sl, entrySpot, stake, multiplier, commission, isDown }) ?? undefined)
+              : undefined;
+        const tpUsd = dragState?.kind === 'pre-tp' && dragState.usd != null ? dragState.usd : params.tpOn ? params.tp : undefined;
+        const slUsd = dragState?.kind === 'pre-sl' && dragState.usd != null ? dragState.usd : params.slOn ? params.sl : undefined;
+        return {
+          mode: isPending ? ('pending-preview' as const) : ('preview' as const),
+          entrySpot,
+          stake,
+          multiplier,
+          commission,
+          isDown,
+          tpPrice,
+          slPrice,
+          tpUsd,
+          slUsd,
+          rr: computeRiskReward(tpUsd, slUsd),
+        };
+      }
+    }
+    return null;
+  }, [focusedContract, panelIsTrade, tt.id, orderMode, previewDir, pendingEntryPrice, lastQuote, params.stake, params.multiplier, params.tpOn, params.tp, params.slOn, params.sl, proposals, dragState]);
+
   useEffect(() => {
     if (!focusedContract) return;
     const id = window.setInterval(() => setHudNow(Math.floor(Date.now() / 1000)), 1000);
@@ -419,25 +551,42 @@ export default function Chart() {
 
         // 2. Multiplier / Accumulator TP, SL & Stop-Out lines
         const lim = computeLimitProgress(c);
-        if (lim.tpPrice != null) {
+        const dispTpPrice =
+          isPrimary && dragState?.kind === 'live-tp' && dragState.contractId === c.contract_id
+            ? dragState.price
+            : lim.tpPrice;
+        const dispTpAmt =
+          isPrimary && dragState?.kind === 'live-tp' && dragState.usd != null
+            ? dragState.usd
+            : lim.tpAmount;
+        const dispSlPrice =
+          isPrimary && dragState?.kind === 'live-sl' && dragState.contractId === c.contract_id
+            ? dragState.price
+            : lim.slPrice;
+        const dispSlAmt =
+          isPrimary && dragState?.kind === 'live-sl' && dragState.usd != null
+            ? dragState.usd
+            : lim.slAmount;
+
+        if (dispTpPrice != null) {
           add(
-            lim.tpPrice,
+            dispTpPrice,
             cssVar('--up'),
-            `TP${lim.tpAmount != null ? ` +${lim.tpAmount.toFixed(2)}` : ''}`,
+            `TP${dispTpAmt != null ? ` +${dispTpAmt.toFixed(2)}` : ''}`,
             LineStyle.Dashed,
             isPrimary ? 2 : 1,
           );
-          if (isPrimary) fitPrices.push(lim.tpPrice);
+          if (isPrimary) fitPrices.push(dispTpPrice);
         }
-        if (lim.slPrice != null) {
+        if (dispSlPrice != null) {
           add(
-            lim.slPrice,
+            dispSlPrice,
             cssVar('--down'),
-            `SL${lim.slAmount != null ? ` -${lim.slAmount.toFixed(2)}` : ''}`,
+            `SL${dispSlAmt != null ? ` -${dispSlAmt.toFixed(2)}` : ''}`,
             LineStyle.Dashed,
             isPrimary ? 2 : 1,
           );
-          if (isPrimary) fitPrices.push(lim.slPrice);
+          if (isPrimary) fitPrices.push(dispSlPrice);
         }
         if (lim.stopOutPrice != null && isPrimary) {
           add(lim.stopOutPrice, '#f59e0b', 'LIQ', LineStyle.Dotted, 1);
@@ -507,17 +656,72 @@ export default function Chart() {
       }
     }
 
-    // Update canvas primitive (shaded TP/SL/P&L zones, Entry/Expiry lines, Closed rays)
+    // Pre-trade / Pending-entry dashed preview lines
+    if (handleModel && handleModel.mode !== 'live') {
+      if (handleModel.mode === 'pending-preview') {
+        add(handleModel.entrySpot, '#f59e0b', 'ENTRY', LineStyle.Dashed, 2);
+        fitPrices.push(handleModel.entrySpot);
+      }
+      if (handleModel.tpPrice != null) {
+        add(
+          handleModel.tpPrice,
+          cssVar('--up'),
+          `TP${handleModel.tpUsd != null ? ` +${handleModel.tpUsd.toFixed(2)}` : ''}`,
+          LineStyle.Dashed,
+          1,
+        );
+        fitPrices.push(handleModel.tpPrice);
+      }
+      if (handleModel.slPrice != null) {
+        add(
+          handleModel.slPrice,
+          cssVar('--down'),
+          `SL${handleModel.slUsd != null ? ` -${handleModel.slUsd.toFixed(2)}` : ''}`,
+          LineStyle.Dashed,
+          1,
+        );
+        fitPrices.push(handleModel.slPrice);
+      }
+    }
+
+    // Active server-side pending entry order price lines
+    for (const po of symbolPendingOrders) {
+      const col = po.order_type.startsWith('BUY') ? '#38bdf8' : '#f59e0b';
+      add(po.target_price, col, po.order_type.replace('_', ' '), LineStyle.Dashed, 1);
+      fitPrices.push(po.target_price);
+    }
+
+    // Update canvas primitive (shaded TP/SL/P&L zones, Preview, Pending orders, Closed rays)
     if (zonesPrim.current) {
-      if (focusedContract && focusedContract.entry_spot != null) {
+      const previewZone =
+        handleModel && handleModel.mode !== 'live'
+          ? {
+              entrySpot: handleModel.entrySpot,
+              tpPrice: handleModel.tpPrice,
+              slPrice: handleModel.slPrice,
+              isPending: handleModel.mode === 'pending-preview',
+            }
+          : null;
+      const pendingOverlay = symbolPendingOrders.map((po) => ({
+        id: po.id,
+        targetPrice: po.target_price,
+        orderType: po.order_type,
+      }));
+      if (focusedContract && focusedContract.entry_spot != null && handleModel?.mode !== 'pending-preview') {
         const lim = computeLimitProgress(focusedContract);
         zonesPrim.current.setData({
           active: {
             entryTime: focusedContract.entry_tick_time ? snap(focusedContract.entry_tick_time) : undefined,
             entrySpot: focusedContract.entry_spot,
             currentSpot: focusedContract.current_spot ?? lastQuote,
-            tpPrice: lim.tpPrice,
-            slPrice: lim.slPrice,
+            tpPrice:
+              dragState?.kind === 'live-tp' && dragState.contractId === focusedContract.contract_id
+                ? dragState.price
+                : lim.tpPrice,
+            slPrice:
+              dragState?.kind === 'live-sl' && dragState.contractId === focusedContract.contract_id
+                ? dragState.price
+                : lim.slPrice,
             stopOutPrice: lim.stopOutPrice,
             dateExpiry:
               focusedContract.date_expiry &&
@@ -528,9 +732,16 @@ export default function Chart() {
             isInProfit: lim.isInProfit,
           },
           closedRays,
+          preview: previewZone,
+          pendingOrders: pendingOverlay,
         });
       } else {
-        zonesPrim.current.setData({ active: null, closedRays });
+        zonesPrim.current.setData({
+          active: null,
+          closedRays,
+          preview: previewZone,
+          pendingOrders: pendingOverlay,
+        });
       }
     }
 
@@ -568,13 +779,179 @@ export default function Chart() {
         };
       },
     });
-  }, [mine, focusedContract, openOnSymbol.length, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind, fitLimits, lastQuote]);
+  }, [mine, focusedContract, openOnSymbol.length, kind, theme, proposals, tt.id, ticks.length > 0, bars.length > 0, gran, barKind, fitLimits, lastQuote, handleModel, symbolPendingOrders, dragState]);
+
+  // ── Compute Y pixel coordinates for draggable chart handle pills ───────────
+  const computeHandleYs = useCallback(() => {
+    const srs = activeSeries();
+    if (!srs) {
+      setHandleYs({});
+      return;
+    }
+    const next: Record<string, number> = {};
+    if (handleModel) {
+      if (handleModel.tpPrice != null) {
+        const y = srs.priceToCoordinate(handleModel.tpPrice);
+        if (y != null && Number.isFinite(y)) next.tp = y;
+      }
+      if (handleModel.slPrice != null) {
+        const y = srs.priceToCoordinate(handleModel.slPrice);
+        if (y != null && Number.isFinite(y)) next.sl = y;
+      }
+      if (handleModel.mode === 'pending-preview') {
+        const y = srs.priceToCoordinate(handleModel.entrySpot);
+        if (y != null && Number.isFinite(y)) next.entry = y;
+      }
+    }
+    for (const po of symbolPendingOrders) {
+      const y = srs.priceToCoordinate(po.target_price);
+      if (y != null && Number.isFinite(y)) next[`po_${po.id}`] = y;
+    }
+    setHandleYs(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handleModel, symbolPendingOrders, kind, gran, theme]);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(computeHandleYs);
+    return () => window.cancelAnimationFrame(raf);
+  }, [computeHandleYs, ticks, bars, dragState]);
+
+  useEffect(() => {
+    const c = chart.current;
+    const el = host.current;
+    if (!c || !el) return;
+    const ts = c.timeScale();
+    const onRange = () => computeHandleYs();
+    ts.subscribeVisibleLogicalRangeChange(onRange);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onRange) : null;
+    ro?.observe(el);
+    return () => {
+      ts.unsubscribeVisibleLogicalRangeChange(onRange);
+      ro?.disconnect();
+    };
+  }, [computeHandleYs, theme]);
+
+  const startDragHandle = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    kindDrag: DragState['kind'],
+    initialPrice: number,
+  ) => {
+    if (!handleModel || !host.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    chart.current?.applyOptions({ handleScroll: false, handleScale: false });
+    const rect = host.current.getBoundingClientRect();
+    dragRef.current = {
+      kind: kindDrag,
+      contractId: handleModel.mode === 'live' ? handleModel.contract.contract_id : undefined,
+      entrySpot: handleModel.entrySpot,
+      stake: handleModel.stake,
+      multiplier: handleModel.multiplier,
+      commission: handleModel.commission,
+      isDown: handleModel.isDown,
+      pointerId: e.pointerId,
+    };
+    setDragState({
+      kind: kindDrag,
+      price: initialPrice,
+      contractId: handleModel.mode === 'live' ? handleModel.contract.contract_id : undefined,
+      y: e.clientY - rect.top,
+    });
+  };
+
+  const moveDragHandle = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const info = dragRef.current;
+    const srs = activeSeries();
+    if (!info || !srs || !host.current || info.pointerId !== e.pointerId) return;
+    const rect = host.current.getBoundingClientRect();
+    const localY = Math.max(8, Math.min(rect.height - 8, e.clientY - rect.top));
+    const rawPrice = srs.coordinateToPrice(localY);
+    if (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0) return;
+
+    if (info.kind === 'pre-entry') {
+      const snapped = Number(rawPrice.toFixed(decimals));
+      setDragState({ kind: 'pre-entry', price: snapped, y: localY });
+      return;
+    }
+
+    const limitKind = info.kind === 'live-tp' || info.kind === 'pre-tp' ? 'tp' : 'sl';
+    const rawUsd = priceToMultiplierLimitUsd({
+      kind: limitKind,
+      targetPrice: rawPrice,
+      entrySpot: info.entrySpot,
+      stake: info.stake,
+      multiplier: info.multiplier,
+      commission: info.commission,
+      isDown: info.isDown,
+    });
+    if (rawUsd == null) return;
+    const clampedUsd = clampMultiplierLimitUsd({
+      kind: limitKind,
+      usd: rawUsd,
+      stake: info.stake,
+      commission: info.commission,
+    });
+    const clampedPrice =
+      multiplierLimitUsdToPrice({
+        kind: limitKind,
+        usd: clampedUsd,
+        entrySpot: info.entrySpot,
+        stake: info.stake,
+        multiplier: info.multiplier,
+        commission: info.commission,
+        isDown: info.isDown,
+      }) ?? rawPrice;
+    setDragState({
+      kind: info.kind,
+      price: clampedPrice,
+      usd: clampedUsd,
+      contractId: info.contractId,
+      y: localY,
+    });
+  };
+
+  const endDragHandle = async (e: ReactPointerEvent<HTMLDivElement>) => {
+    const info = dragRef.current;
+    if (!info || info.pointerId !== e.pointerId) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    chart.current?.applyOptions({ handleScroll: true, handleScale: true });
+    const latest = dragState;
+    dragRef.current = null;
+    setDragState(null);
+    if (!latest) return;
+
+    if (info.kind === 'pre-entry') {
+      setPendingEntryPrice(Number(latest.price.toFixed(decimals)));
+      return;
+    }
+    if (info.kind === 'pre-tp' && latest.usd != null) {
+      setParams({ tpOn: true, tp: latest.usd });
+      return;
+    }
+    if (info.kind === 'pre-sl' && latest.usd != null) {
+      setParams({ slOn: true, sl: latest.usd });
+      return;
+    }
+    if (info.kind === 'live-tp' && info.contractId != null && latest.usd != null) {
+      const res = await updateContractLimits(info.contractId, { take_profit: latest.usd });
+      if (res.ok) void fetchContractSnapshot(info.contractId);
+      return;
+    }
+    if (info.kind === 'live-sl' && info.contractId != null && latest.usd != null) {
+      const res = await updateContractLimits(info.contractId, { stop_loss: latest.usd });
+      if (res.ok) void fetchContractSnapshot(info.contractId);
+    }
+  };
 
   // ── Pre-trade barrier preview (Higher/Lower, Touch, Vanillas strike, Turbos) ──
   // Relative barriers ("+0.50") follow the live spot, so the line moves with price, the way the
   // contract would be struck if bought now. Hidden while a contract on this market shows its own.
   const pre = useRef<{ series: ISeriesApi<any> | null; lines: IPriceLine[]; prices: number[] }>({ series: null, lines: [], prices: [] });
-  const params = useApp((s) => s.params);
   const liveBarrier = mine.some((c) => c.status === 'open' && !c.is_sold && (c.barrier || c.high_barrier || c.low_barrier));
   useEffect(() => {
     const series = activeSeries();
@@ -875,17 +1252,30 @@ export default function Chart() {
     const span = (r.to - r.from) * f;
     ts.setVisibleLogicalRange({ from: r.to - span, to: r.to });
   };
-  const chartMax = useApp((s) => s.chartMax);
-  // Phones: maximize inside the app (bars and tabs hide, settings + Buy stay), like Deriv.
-  // Browser fullscreen there would cover the Buy button. Desktop keeps real fullscreen.
   const fullscreen = () => {
-    if (phone) {
-      useApp.setState({ chartMax: !chartMax });
+    if (phone || embedded) {
+      setChartMax(!chartMax);
       return;
     }
     if (document.fullscreenElement) void document.exitFullscreen();
     else void wrap.current?.requestFullscreen?.();
   };
+
+  const handleTightenSlMin = async () => {
+    if (!focusedContract || !/^MULT/i.test(focusedContract.contract_type)) return;
+    const minSl = clampMultiplierLimitUsd({
+      kind: 'sl',
+      usd: Math.abs(focusedContract.commission ?? 0) + 0.05,
+      stake: focusedContract.buy_price || 1,
+      commission: focusedContract.commission,
+    });
+    setTighteningSl(true);
+    const res = await updateContractLimits(focusedContract.contract_id, { stop_loss: minSl });
+    if (res.ok) void fetchContractSnapshot(focusedContract.contract_id);
+    setTighteningSl(false);
+  };
+
+  const focusedRule = focusedContract ? positionRules[String(focusedContract.contract_id)] : undefined;
 
   const hasOpenDigit = openOnSymbol.some((c) => /DIGIT/i.test(c.contract_type));
   const showTape = tt.group === 'Digit based' || hasOpenDigit;
@@ -923,8 +1313,102 @@ export default function Chart() {
       <div className={`chart-host${studies.rsi ? ' with-rsi' : ''}`} ref={host} />
       {studies.rsi && <div className="rsi-host" ref={rsiHost} aria-label="RSI 14" />}
 
-      {/* Open Positions Quick-Tab Strip */}
-      {allOpen.length > 0 && (
+      {/* Draggable TP / SL / Entry Handle Overlay Layer */}
+      <div className="ct-handles-layer" aria-hidden={false}>
+        {handleModel?.tpPrice != null && handleYs.tp != null && (
+          <div
+            role="slider"
+            aria-label="Drag Take Profit level"
+            aria-valuenow={handleModel.tpPrice}
+            tabIndex={0}
+            className={`ct-drag-pill ct-drag-pill--tp${dragState?.kind === 'live-tp' || dragState?.kind === 'pre-tp' ? ' is-dragging' : ''}`}
+            style={{ top: `${handleYs.tp}px` }}
+            onPointerDown={(e) =>
+              startDragHandle(e, handleModel.mode === 'live' ? 'live-tp' : 'pre-tp', handleModel.tpPrice!)
+            }
+            onPointerMove={moveDragHandle}
+            onPointerUp={endDragHandle}
+            onPointerCancel={endDragHandle}
+            title="Drag vertically to move Take Profit"
+          >
+            <span className="ct-drag-grip">⋮</span>
+            <span>TP {handleModel.tpUsd != null ? `+${handleModel.tpUsd.toFixed(2)}` : fmtP(handleModel.tpPrice)}</span>
+            {handleModel.rr != null && <span className="ct-drag-rr">1:{handleModel.rr}</span>}
+          </div>
+        )}
+
+        {handleModel?.slPrice != null && handleYs.sl != null && (
+          <div
+            role="slider"
+            aria-label="Drag Stop Loss level"
+            aria-valuenow={handleModel.slPrice}
+            tabIndex={0}
+            className={`ct-drag-pill ct-drag-pill--sl${dragState?.kind === 'live-sl' || dragState?.kind === 'pre-sl' ? ' is-dragging' : ''}`}
+            style={{ top: `${handleYs.sl}px` }}
+            onPointerDown={(e) =>
+              startDragHandle(e, handleModel.mode === 'live' ? 'live-sl' : 'pre-sl', handleModel.slPrice!)
+            }
+            onPointerMove={moveDragHandle}
+            onPointerUp={endDragHandle}
+            onPointerCancel={endDragHandle}
+            title="Drag vertically to move Stop Loss"
+          >
+            <span className="ct-drag-grip">⋮</span>
+            <span>SL {handleModel.slUsd != null ? `-${handleModel.slUsd.toFixed(2)}` : fmtP(handleModel.slPrice)}</span>
+          </div>
+        )}
+
+        {handleModel?.mode === 'pending-preview' && handleYs.entry != null && (
+          <div
+            role="slider"
+            aria-label="Drag Pending Entry Price"
+            aria-valuenow={handleModel.entrySpot}
+            tabIndex={0}
+            className={`ct-drag-pill ct-drag-pill--entry${dragState?.kind === 'pre-entry' ? ' is-dragging' : ''}`}
+            style={{ top: `${handleYs.entry}px` }}
+            onPointerDown={(e) => startDragHandle(e, 'pre-entry', handleModel.entrySpot)}
+            onPointerMove={moveDragHandle}
+            onPointerUp={endDragHandle}
+            onPointerCancel={endDragHandle}
+            title="Drag vertically to move Pending Entry Price"
+          >
+            <span className="ct-drag-grip">⋮</span>
+            <span>ENTRY @ {fmtP(handleModel.entrySpot)}</span>
+          </div>
+        )}
+
+        {symbolPendingOrders.map((po) => {
+          const y = handleYs[`po_${po.id}`];
+          if (y == null) return null;
+          return (
+            <div
+              key={po.id}
+              className="ct-pending-pill"
+              style={{ top: `${y}px` }}
+              title={`${po.order_type.replace('_', ' ')} @ ${po.target_price} · ${po.stake} ${currency} x${po.multiplier}`}
+            >
+              <span>
+                {po.order_type.replace('_', ' ')} @ {fmtP(po.target_price)} · {po.stake} {currency}
+              </span>
+              <button
+                type="button"
+                className="ct-pending-x"
+                aria-label={`Cancel pending order ${po.order_type}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  requestCancelPendingOrder(po.id);
+                  toast({ tone: 'info', title: 'Cancelling pending order…' }, 2000);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Open Positions Quick-Tab Strip (compact dropdown on mobile) */}
+      {allOpen.length > 0 && !phone && (
         <div className="ct-open-strip" aria-label="Live open positions">
           {allOpen.map((c) => {
             const pl = c.profit ?? 0;
@@ -953,25 +1437,91 @@ export default function Chart() {
         </div>
       )}
 
-      {/* Live Trade Context HUD (replaces misleading local TA pills while viewing an open position) */}
+      {allOpen.length > 0 && phone && (
+        <div className="ct-mobile-open-wrap">
+          <button
+            type="button"
+            className="ct-open-pill is-active"
+            onClick={() => setMobileOpenDrop((v) => !v)}
+            aria-expanded={mobileOpenDrop}
+          >
+            <span className={`ct-pill-dot ${(focusedContract?.profit ?? allOpen[0].profit ?? 0) >= 0 ? 'up' : 'down'}`} />
+            <span>{allOpen.length} Open</span>
+            <span className="ct-pill-type">{symName((focusedContract ?? allOpen[0]).underlying)}</span>
+            <span className={`num ${(focusedContract?.profit ?? allOpen[0].profit ?? 0) >= 0 ? 'up-t' : 'down-t'}`}>
+              {(focusedContract?.profit ?? allOpen[0].profit ?? 0) >= 0 ? '+' : ''}
+              {(focusedContract?.profit ?? allOpen[0].profit ?? 0).toFixed(2)}
+            </span>
+            <span>{mobileOpenDrop ? '▴' : '▾'}</span>
+          </button>
+          {mobileOpenDrop && (
+            <div className="ct-mobile-open-drop">
+              {allOpen.map((c) => {
+                const pl = c.profit ?? 0;
+                const active = c.contract_id === focusedContract?.contract_id;
+                return (
+                  <button
+                    key={c.contract_id}
+                    type="button"
+                    className={`ct-mobile-open-row${active ? ' is-active' : ''}`}
+                    onClick={() => {
+                      focusContract(c, { forceTimeframe: true });
+                      setMobileOpenDrop(false);
+                    }}
+                  >
+                    <span>{symName(c.underlying)} · {shortContractTag(c)}</span>
+                    <b className={`num ${pl >= 0 ? 'up-t' : 'down-t'}`}>
+                      {pl >= 0 ? '+' : ''}{pl.toFixed(2)}
+                    </b>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Trade Context HUD (compact 32px ribbon on mobile, full card on desktop) */}
       {focusedContract && (
-        <div className="ct-trade-hud" aria-label="Active trade status">
-          <div className="ct-hud-row">
+        <div
+          className={`ct-trade-hud${phone ? ' is-mobile' : ''}${hudExpandedMobile ? ' is-expanded' : ''}`}
+          aria-label="Active trade status"
+        >
+          <div
+            className="ct-hud-row"
+            onClick={() => phone && setHudExpandedMobile((v) => !v)}
+          >
             <span className="ct-hud-left">
               <span className={`ct-hud-dir ${hudBull ? 'up' : 'down'}`}>
                 {shortContractTag(focusedContract)}
               </span>
               <span className={`ct-hud-pl num ${hudPl >= 0 ? 'up-t' : 'down-t'}`}>
                 {hudPl >= 0 ? '+' : ''}{hudPl.toFixed(2)} {currency}
-                {hudStake > 0 ? ` (${hudRoi >= 0 ? '+' : ''}${hudRoi.toFixed(1)}%)` : ''}
+                {!phone && hudStake > 0 ? ` (${hudRoi >= 0 ? '+' : ''}${hudRoi.toFixed(1)}%)` : ''}
               </span>
+              {focusedRule && (focusedRule.break_even_enabled || focusedRule.trailing_stop_enabled) && (
+                <span className="ct-hud-rule-badge" title="Worker Auto-Protect Active">
+                  {focusedRule.break_even_enabled ? (focusedRule.break_even_armed ? 'BE ARMED' : 'BE') : ''}
+                  {focusedRule.break_even_enabled && focusedRule.trailing_stop_enabled ? '+' : ''}
+                  {focusedRule.trailing_stop_enabled ? 'TRAIL' : ''}
+                </span>
+              )}
             </span>
-            <span className="ct-hud-btns">
+            <span className="ct-hud-btns" onClick={(e) => e.stopPropagation()}>
+              {phone && (
+                <button
+                  className="ct-hud-btn"
+                  onClick={() => setHudExpandedMobile((v) => !v)}
+                  aria-label="Toggle HUD details"
+                >
+                  {hudExpandedMobile ? '▴' : '▾'}
+                </button>
+              )}
               <button
                 className="ct-hud-btn"
                 onClick={() => setInspectedContractId(focusedContract.contract_id)}
               >
-                Details
+                {phone ? '⋯' : 'Details'}
               </button>
               {focusedContract.is_valid_to_sell ? (
                 <button
@@ -989,47 +1539,72 @@ export default function Chart() {
             </span>
           </div>
 
-          <div className="ct-hud-spots num">
-            <span>
-              Entry {focusedContract.entry_spot_display_value ?? focusedContract.entry_spot ?? '—'} → Now{' '}
-              {focusedContract.current_spot_display_value ?? focusedContract.current_spot ?? (lastQuote != null ? fmtP(lastQuote) : '—')}
-            </span>
-            <span className="ct-hud-left">
-              {hudTime && <span>{hudTime}</span>}
-              <span className={`ct-hud-itm ${hudPl >= 0 ? 'up' : 'down'}`}>
-                {hudPl >= 0 ? 'IN PROFIT' : 'DRAWDOWN'}
-              </span>
-            </span>
-          </div>
-
-          {hudLimits && (hudLimits.tpAmount != null || hudLimits.slAmount != null) && (
-            <div className="ct-hud-limits">
-              {hudLimits.progressPct != null && (
-                <div className="ct-hud-bar">
-                  <div className="ct-hud-bar-fill" style={{ width: `${hudLimits.progressPct}%` }} />
-                </div>
-              )}
+          {(!phone || hudExpandedMobile) && (
+            <>
               <div className="ct-hud-spots num">
-                <span className="down-t">
-                  {hudLimits.slAmount != null ? `SL -${hudLimits.slAmount.toFixed(2)}` : 'No SL'}
-                  {hudLimits.distanceToSlPct != null ? ` (${Math.abs(hudLimits.distanceToSlPct).toFixed(2)}%)` : ''}
+                <span>
+                  Entry {focusedContract.entry_spot_display_value ?? focusedContract.entry_spot ?? '—'} → Now{' '}
+                  {focusedContract.current_spot_display_value ?? focusedContract.current_spot ?? (lastQuote != null ? fmtP(lastQuote) : '—')}
                 </span>
-                <span className="up-t">
-                  {hudLimits.tpAmount != null ? `TP +${hudLimits.tpAmount.toFixed(2)}` : 'No TP'}
-                  {hudLimits.distanceToTpPct != null ? ` (${Math.abs(hudLimits.distanceToTpPct).toFixed(2)}%)` : ''}
+                <span className="ct-hud-left">
+                  {hudTime && <span>{hudTime}</span>}
+                  <span className={`ct-hud-itm ${hudPl >= 0 ? 'up' : 'down'}`}>
+                    {hudPl >= 0 ? 'IN PROFIT' : 'DRAWDOWN'}
+                  </span>
                 </span>
               </div>
-            </div>
-          )}
 
-          {hudV2 && (
-            <div className="ct-hud-v2" title={hudV2.rationale || undefined}>
-              <span className="ct-hud-v2-tag">
-                v2 {hudV2.regime || hudV2.engineMode || 'Signal'}
-                {hudV2.rideStep != null ? ` · S${hudV2.rideStep}` : ''}
-              </span>
-              {hudV2.rationale && <span className="ct-hud-v2-text">{hudV2.rationale}</span>}
-            </div>
+              {hudLimits && (hudLimits.tpAmount != null || hudLimits.slAmount != null) && (
+                <div className="ct-hud-limits">
+                  {hudLimits.progressPct != null && (
+                    <div className="ct-hud-bar">
+                      <div className="ct-hud-bar-fill" style={{ width: `${hudLimits.progressPct}%` }} />
+                    </div>
+                  )}
+                  <div className="ct-hud-spots num">
+                    <span className="down-t">
+                      {hudLimits.slAmount != null ? `SL -${hudLimits.slAmount.toFixed(2)}` : 'No SL'}
+                      {hudLimits.distanceToSlPct != null ? ` (${Math.abs(hudLimits.distanceToSlPct).toFixed(2)}%)` : ''}
+                    </span>
+                    <span className="up-t">
+                      {hudLimits.tpAmount != null ? `TP +${hudLimits.tpAmount.toFixed(2)}` : 'No TP'}
+                      {hudLimits.distanceToTpPct != null ? ` (${Math.abs(hudLimits.distanceToTpPct).toFixed(2)}%)` : ''}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/^MULT/i.test(focusedContract.contract_type) && hudPl > 0.05 && (
+                <div className="ct-hud-quick-row">
+                  <button
+                    type="button"
+                    className="ct-hud-btn ct-hud-btn--tighten"
+                    disabled={tighteningSl}
+                    onClick={handleTightenSlMin}
+                    title="Move native Stop Loss up to Deriv minimum allowed amount"
+                  >
+                    {tighteningSl ? 'Tightening…' : 'Tighten SL to Min'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ct-hud-btn"
+                    onClick={() => setInspectedContractId(focusedContract.contract_id)}
+                  >
+                    Auto-BE / Trail…
+                  </button>
+                </div>
+              )}
+
+              {hudV2 && (
+                <div className="ct-hud-v2" title={hudV2.rationale || undefined}>
+                  <span className="ct-hud-v2-tag">
+                    v2 {hudV2.regime || hudV2.engineMode || 'Signal'}
+                    {hudV2.rideStep != null ? ` · S${hudV2.rideStep}` : ''}
+                  </span>
+                  {hudV2.rationale && <span className="ct-hud-v2-text">{hudV2.rationale}</span>}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1116,11 +1691,62 @@ export default function Chart() {
             <option key={v} value={v} disabled={v === 0 && barKind}>{l}</option>
           ))}
         </select>
-        <button onClick={fullscreen} title={phone ? (chartMax ? 'Restore' : 'Maximize chart') : 'Fullscreen'}
-          aria-label={phone ? (chartMax ? 'Restore chart' : 'Maximize chart') : 'Fullscreen'} aria-pressed={phone ? chartMax : undefined}>
-          {phone && chartMax ? '⤡' : '⤢'}
+        {(chartMax || phone) && (
+          <button
+            className={`ct-tf-btn${mobileOneClickBar ? ' on' : ''}`}
+            style={{ border: '1px solid var(--line)', borderRadius: 8 }}
+            onClick={() => {
+              if (!chartMax) setChartMax(true);
+              setMobileOneClickBar(!mobileOneClickBar);
+            }}
+            title="Toggle MT5 One-Click Trade Bar"
+            aria-pressed={mobileOneClickBar}
+          >
+            ⚡
+          </button>
+        )}
+        <button onClick={fullscreen} title={phone || embedded ? (chartMax ? 'Exit full screen' : 'Full-screen chart') : 'Fullscreen'}
+          aria-label={phone || embedded ? (chartMax ? 'Exit full screen' : 'Full-screen chart') : 'Fullscreen'} aria-pressed={phone || embedded ? chartMax : undefined}>
+          {(phone || embedded) && chartMax ? '⤡' : '⤢'}
         </button>
       </div>
+      {mobileOneClickBar && (
+        <div className="ct-oneclick-bar" aria-label="One-click trade bar">
+          {tt.sides[1] ? (
+            <button
+              type="button"
+              className="ct-oc-btn down"
+              disabled={!!buying || !proposals[tt.sides[1].key]?.id}
+              onClick={() => void quickBuyFromProposal(tt, tt.sides[1].key)}
+            >
+              {tt.sides[1].label}
+            </button>
+          ) : null}
+          <div className="ct-oc-stake">
+            <button type="button" onClick={() => setParams({ stake: Math.max(0.35, +(params.stake - 1).toFixed(2)) })}>−</button>
+            <span className="num">{params.stake} {currency}</span>
+            <button type="button" onClick={() => setParams({ stake: +(params.stake + 1).toFixed(2) })}>+</button>
+          </div>
+          {tt.sides[0] && (
+            <button
+              type="button"
+              className={`ct-oc-btn ${tt.sides.length === 1 ? 'neutral' : 'up'}`}
+              disabled={!!buying || !proposals[tt.sides[0].key]?.id}
+              onClick={() => void quickBuyFromProposal(tt, tt.sides[0].key)}
+            >
+              {tt.sides[0].label}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ct-oc-close"
+            onClick={() => setMobileOneClickBar(false)}
+            aria-label="Hide one-click bar"
+          >
+            ×
+          </button>
+        </div>
+      )}
       <div className="chart-tools">
         <button className={`tool ${menu === 'ind' ? 'on' : ''}`} title="Indicators" aria-label="Indicators" onClick={() => setMenu(menu === 'ind' ? null : 'ind')}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 17l5-6 4 3 7-9" /><path d="M3 21h18" /></svg>

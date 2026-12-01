@@ -3,7 +3,13 @@ import type { DerivWs, WsStatus } from './lib/derivWs';
 import type { ActiveSymbol } from './lib/markets';
 import type { DurUnit } from './lib/tradeTypes';
 import type { OptionsAccount } from './lib/session';
-import { isChartKind, parseSymbolFromShortcode, pickSmartChartView, type ChartKind } from './lib/tradeFocus';
+import {
+  isChartKind,
+  parseSymbolFromShortcode,
+  pickSmartChartView,
+  type ChartKind,
+  type PendingOrderType,
+} from './lib/tradeFocus';
 
 export type { ChartKind };
 
@@ -71,6 +77,41 @@ export interface HostEngineContext {
   nextWaveSec?: number | null;
   tradesByContractId?: Record<string, HostEngineTradeMeta>;
   recentTrades?: HostEngineTradeMeta[];
+}
+
+export interface PendingOrderItem {
+  id: string;
+  symbol: string;
+  order_type: PendingOrderType;
+  contract_type: 'MULTUP' | 'MULTDOWN';
+  target_price: number;
+  stake: number;
+  multiplier: number;
+  take_profit: number | null;
+  stop_loss: number | null;
+  max_slippage_pct: number;
+  expires_at: string | null;
+  status: string;
+  triggered_price?: number | null;
+  contract_id?: string | null;
+  error_message?: string | null;
+  created_at: string;
+}
+
+export interface PositionRuleItem {
+  id?: string;
+  contract_id: string;
+  symbol: string;
+  contract_type: string;
+  entry_spot?: number | null;
+  break_even_enabled: boolean;
+  break_even_trigger_usd: number;
+  break_even_armed?: boolean;
+  trailing_stop_enabled: boolean;
+  trailing_distance_usd: number;
+  peak_profit_usd?: number | null;
+  status: string;
+  last_error?: string | null;
 }
 
 export interface Contract {
@@ -198,17 +239,32 @@ export interface AppState {
 
   theme: 'light' | 'dark';
   panel: 'trade' | 'positions' | 'reports';
-  /** Phones: chart takes the screen, settings + Buy stay (Deriv's maximize). */
+  /** Phones / fullscreen: chart takes the screen. */
   chartMax: boolean;
   /** Owner simulation state pushed by the host (see sim.ts); null when the host never said. */
   sim: import('./sim').SimState | null;
-  /**
-   * What Deriv says right now for this market + trade type, keyed `symbol|tradeTypeId`.
-   * Turbos' payout-per-point list depends on the stake (0.10 → 0.06…0.01, 2 → 1.2…0.2), so
-   * contracts_for's list alone would make low stakes look impossible.
-   */
   live: { key: string; payoutChoices?: number[]; stakeMin?: number; stakeMax?: number } | null;
   pickerOpen: boolean;
+
+  tpSlInputMode: 'usd' | 'price';
+  previewDir: 'up' | 'down';
+  orderMode: 'market' | 'pending';
+  pendingEntryPrice: number | null;
+  pendingExpiryMin: number | null;
+  pendingOrders: PendingOrderItem[];
+  positionRules: Record<string, PositionRuleItem>;
+  hostOrdersSupported: boolean;
+  mobileOneClickBar: boolean;
+
+  setTpSlInputMode: (mode: 'usd' | 'price') => void;
+  setPreviewDir: (dir: 'up' | 'down') => void;
+  setOrderMode: (mode: 'market' | 'pending') => void;
+  setPendingEntryPrice: (price: number | null) => void;
+  setPendingExpiryMin: (min: number | null) => void;
+  setPendingOrders: (orders: PendingOrderItem[]) => void;
+  setPositionRules: (rules: Record<string, PositionRuleItem>) => void;
+  setMobileOneClickBar: (on: boolean) => void;
+  setChartMax: (on: boolean) => void;
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -415,6 +471,35 @@ export const useApp = create<AppState>((set) => ({
   sim: null,
   live: null,
   pickerOpen: false,
+
+  tpSlInputMode: 'usd',
+  previewDir: 'up',
+  orderMode: 'market',
+  pendingEntryPrice: null,
+  pendingExpiryMin: 240,
+  pendingOrders: [],
+  positionRules: {},
+  hostOrdersSupported: false,
+  mobileOneClickBar: false,
+
+  setTpSlInputMode: (mode) => set({ tpSlInputMode: mode }),
+  setPreviewDir: (dir) => set({ previewDir: dir }),
+  setOrderMode: (mode) => set({ orderMode: mode }),
+  setPendingEntryPrice: (price) => set({ pendingEntryPrice: price }),
+  setPendingExpiryMin: (min) => set({ pendingExpiryMin: min }),
+  setPendingOrders: (orders) => set({ pendingOrders: orders }),
+  setPositionRules: (rules) => set({ positionRules: rules }),
+  setMobileOneClickBar: (on) => set({ mobileOneClickBar: on }),
+  setChartMax: (on) => {
+    set({ chartMax: on });
+    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+      try {
+        window.parent.postMessage({ type: 'deriv:dtrader:fullscreen', active: on }, '*');
+      } catch {
+        /* ignore */
+      }
+    }
+  },
 }));
 
 // Apply the theme attribute synchronously, before any component reads CSS variables.

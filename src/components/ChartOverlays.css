@@ -187,8 +187,243 @@
 .ct-tf-btn.on { background: var(--accent); color: #fff; }
 .ct-tf-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
+/* ── Draggable TP / SL / Entry Handle Pills ─────────────────────────────── */
+.ct-handles-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+  overflow: hidden;
+}
+.ct-drag-pill {
+  position: absolute;
+  right: 70px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 6px;
+  border-radius: 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: ns-resize;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  transition: box-shadow 0.12s ease, transform 0.08s ease;
+  white-space: nowrap;
+}
+.ct-drag-pill:hover,
+.ct-drag-pill.is-dragging {
+  transform: translateY(-50%) scale(1.04);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
+.ct-drag-pill--tp {
+  background: rgba(16, 185, 129, 0.94);
+  color: #032217;
+  border: 1px solid rgba(167, 243, 208, 0.75);
+}
+.ct-drag-pill--sl {
+  background: rgba(239, 68, 68, 0.94);
+  color: #fff;
+  border: 1px solid rgba(254, 202, 202, 0.7);
+}
+.ct-drag-pill--entry {
+  background: rgba(245, 158, 11, 0.96);
+  color: #1c1002;
+  border: 1px solid rgba(253, 230, 138, 0.8);
+}
+.ct-drag-grip { opacity: 0.7; font-size: 12px; line-height: 1; }
+.ct-drag-rr {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.2);
+  font-size: 10px;
+}
+
+.ct-pending-pill {
+  position: absolute;
+  right: 70px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.ct-pending-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+/* ── Live Trade HUD quick-action & Auto-Protect badge ───────────────────── */
+.ct-hud-rule-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+.ct-hud-quick-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ct-hud-btn--tighten {
+  border-color: rgba(34, 197, 94, 0.45);
+  color: var(--up);
+}
+
+/* ── Mobile Compact Open Switcher ───────────────────────────────────────── */
+.ct-mobile-open-wrap {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ct-mobile-open-drop {
+  background: rgba(14, 18, 24, 0.96);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 4px;
+  min-width: 210px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ct-mobile-open-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text);
+  text-align: left;
+}
+.ct-mobile-open-row.is-active {
+  background: rgba(59, 130, 246, 0.16);
+}
+
+/* ── MT5 Floating One-Click Trade Bar (Fullscreen) ──────────────────────── */
+.ct-oneclick-bar {
+  position: absolute;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(14, 18, 24, 0.92);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+  max-width: calc(100% - 16px);
+}
+.ct-oc-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 12.5px;
+  color: #fff;
+  white-space: nowrap;
+}
+.ct-oc-btn.up { background: var(--up); }
+.ct-oc-btn.down { background: var(--down); }
+.ct-oc-btn.neutral { background: var(--accent); color: var(--accent-ink); }
+.ct-oc-btn:disabled { opacity: 0.45; }
+.ct-oc-stake {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ct-oc-stake button {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  font-weight: 700;
+}
+.ct-oc-close {
+  width: 28px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 16px;
+}
+
 @media (max-width: 900px) {
   .ct-open-strip { right: 12px; top: 42px; }
-  .ct-trade-hud { top: 76px; }
-  .ct-tf-group { display: none; }
+  .ct-trade-hud { top: 44px; left: 8px; width: calc(100% - 16px); }
+  .ct-tf-group[aria-label='Chart style'] { display: none; }
+  .ct-tf-group[aria-label='Quick timeframes'] { max-width: 165px; overflow-x: auto; scrollbar-width: none; }
+  .ct-tf-group[aria-label='Quick timeframes']::-webkit-scrollbar { display: none; }
+  .ct-tf-btn { padding: 4px 6px; font-size: 10.5px; }
+}
+
+@media (max-width: 760px) {
+  .ct-trade-hud.is-mobile {
+    top: 40px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    width: auto;
+    max-width: calc(100% - 16px);
+  }
+  .ct-trade-hud.is-mobile.is-expanded {
+    width: calc(100% - 16px);
+  }
+  .ct-trade-hud.is-mobile .ct-hud-row {
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .ct-trade-hud.is-mobile .ct-hud-pl {
+    font-size: 12px;
+  }
+  .ct-drag-pill {
+    right: 54px;
+    padding: 6px 10px 6px 7px;
+    font-size: 11.5px;
+    min-height: 28px;
+  }
+  .ct-pending-pill {
+    right: 54px;
+  }
 }

@@ -346,6 +346,50 @@ export async function sellContract(contractId: number) {
   }
 }
 
+export async function quickBuyFromProposal(tt: TradeTypeDef, sideKey: string): Promise<boolean> {
+  const s = useApp.getState();
+  if (s.mode !== 'authed' || !s.api) {
+    toast({ tone: 'info', title: 'Log in to trade', body: 'Log in to place one-click orders.' });
+    return false;
+  }
+  const pv = s.proposals[sideKey];
+  if (!pv?.id) {
+    toast({ tone: 'error', title: 'Quote loading…' });
+    return false;
+  }
+  useApp.setState({ buying: sideKey });
+  try {
+    const simulated = simActive();
+    const res: any = simulated
+      ? await simBuy({ req: buildProposal(tt, sideKey), stake: pv.askPrice ?? s.params.stake, payout: pv.payout, askPrice: pv.askPrice })
+      : await s.api.send({ buy: pv.id, price: Math.max(pv.askPrice ?? s.params.stake, s.params.stake) });
+    const b = res.buy;
+    if (!simulated) watchContract(s.api, b.contract_id);
+    if (typeof b.balance_after === 'number') useApp.setState({ balance: b.balance_after });
+    const side = tt.sides.find((x) => x.key === sideKey)!;
+    toast({ tone: 'info', title: `${side.label} · ${Number(b.buy_price).toFixed(2)} ${s.currency}` }, 2600);
+    postToHost({
+      type: 'TRADE_PLACED',
+      contract_id: b.contract_id,
+      transaction_id: b.transaction_id,
+      buy_price: Number(b.buy_price),
+      currency: s.currency,
+      contract_type: buildProposal(tt, sideKey).contract_type,
+      underlying: s.symbol,
+      symbol: s.symbol,
+      date_start: b.start_time,
+      status: 'open',
+    });
+    return true;
+  } catch (e: any) {
+    const msg = e instanceof DerivApiError ? e.message : e?.message || 'Purchase failed';
+    toast({ tone: 'error', title: 'Purchase failed', body: msg }, 5000);
+    return false;
+  } finally {
+    useApp.setState({ buying: null });
+  }
+}
+
 export async function updateContractLimits(
   contractId: number,
   limits: { take_profit?: number | null; stop_loss?: number | null },
