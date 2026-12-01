@@ -242,10 +242,18 @@ export default function ContractDetail() {
                 </div>
                 <div><span>Opened</span><b className="num">{fmtEpoch(contract.date_start)}</b></div>
                 <div>
-                  <span>{live && contract.date_expiry ? 'Expires' : 'Closed'}</span>
+                  <span>
+                    {live && contract.date_expiry && !isMult && contract.date_expiry - Math.floor(Date.now() / 1000) < 365 * 86400
+                      ? 'Expires'
+                      : live
+                        ? 'Expiry'
+                        : 'Closed'}
+                  </span>
                   <b className="num">
                     {live
-                      ? contract.date_expiry ? fmtEpoch(contract.date_expiry) : `Open (${fmtDuration(contract.date_start, Math.floor(Date.now() / 1000))})`
+                      ? contract.date_expiry && !isMult && contract.date_expiry - Math.floor(Date.now() / 1000) < 365 * 86400
+                        ? fmtEpoch(contract.date_expiry)
+                        : `No expiry (${fmtDuration(contract.date_start, Math.floor(Date.now() / 1000))})`
                       : fmtEpoch(contract.exit_tick_time ?? contract.sell_time)}
                   </b>
                 </div>
@@ -278,7 +286,15 @@ export default function ContractDetail() {
                   </div>
                 )}
                 {contract.tick_count != null && (
-                  <div><span>Ticks</span><b className="num">{contract.tick_passed ?? 0} / {contract.tick_count}</b></div>
+                  <div>
+                    <span>Ticks</span>
+                    <b className="num">
+                      {live
+                        ? contract.tick_passed ?? 0
+                        : contract.tick_passed || contract.tick_stream?.length || contract.tick_count}{' '}
+                      / {contract.tick_count}
+                    </b>
+                  </div>
                 )}
               </div>
 

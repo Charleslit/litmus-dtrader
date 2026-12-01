@@ -171,7 +171,14 @@ export default function Positions() {
 
           let timeProg: number | null = null;
           let timeLabel: string | null = null;
-          if (live && c.date_expiry && c.date_start && c.date_expiry > c.date_start) {
+          const hasRealExpiry = Boolean(
+            c.date_expiry &&
+              c.date_start &&
+              !/^MULT/i.test(c.contract_type) &&
+              c.date_expiry > c.date_start &&
+              c.date_expiry - nowSec < 365 * 86400,
+          );
+          if (live && hasRealExpiry && c.date_expiry && c.date_start) {
             const totalDur = c.date_expiry - c.date_start;
             const rem = Math.max(0, c.date_expiry - nowSec);
             timeProg = Math.min(100, Math.max(0, ((totalDur - rem) / totalDur) * 100));
@@ -267,7 +274,7 @@ export default function Positions() {
                 <>
                   {timeProg != null && <div className="prog"><i style={{ width: `${timeProg}%` }} /></div>}
                   <div className="meta">
-                    <span>{c.date_expiry ? 'Expiry' : 'Duration'}</span>
+                    <span>{hasRealExpiry ? 'Expiry' : 'Duration'}</span>
                     <span className="num">{timeLabel}</span>
                   </div>
                 </>

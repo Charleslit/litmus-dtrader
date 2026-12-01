@@ -519,7 +519,12 @@ export default function Chart() {
             tpPrice: lim.tpPrice,
             slPrice: lim.slPrice,
             stopOutPrice: lim.stopOutPrice,
-            dateExpiry: focusedContract.date_expiry ? snap(focusedContract.date_expiry) : undefined,
+            dateExpiry:
+              focusedContract.date_expiry &&
+              !/^MULT/i.test(focusedContract.contract_type) &&
+              focusedContract.date_expiry - hudNow < 365 * 86400
+                ? snap(focusedContract.date_expiry)
+                : undefined,
             isInProfit: lim.isInProfit,
           },
           closedRays,
@@ -900,7 +905,11 @@ export default function Chart() {
     if (focusedContract.tick_count != null) {
       return `${focusedContract.tick_passed ?? 0}/${focusedContract.tick_count} ticks`;
     }
-    if (focusedContract.date_expiry) {
+    const hasRealExpiry =
+      focusedContract.date_expiry &&
+      !/^MULT/i.test(focusedContract.contract_type) &&
+      focusedContract.date_expiry - hudNow < 365 * 86400;
+    if (hasRealExpiry && focusedContract.date_expiry) {
       return `${fmtHudTimer(focusedContract.date_expiry - hudNow)} left`;
     }
     if (focusedContract.date_start) {

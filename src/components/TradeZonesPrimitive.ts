@@ -148,7 +148,7 @@ export class TradeZonesPrimitive implements ISeriesPrimitive<Time> {
                 ctx.setLineDash([]);
                 ctx.fillStyle = 'rgba(245, 158, 11, 0.9)';
                 ctx.font = '600 10px monospace';
-                ctx.fillText('EXPIRY', Math.min(W - 44, expX + 4), 14);
+                ctx.fillText('EXPIRY', Math.min(W - 48, expX + 4), 46);
               }
             }
           }
