@@ -689,6 +689,11 @@ input { font: inherit; color: inherit; }
   }
   .rail, .topbar, .panel, .bottom-nav, .reports { display: none !important; }
   .chart-wrap { margin: 0; border-radius: 0; border: 0; }
+  .chart-top { top: 8px; left: 8px; right: 8px; justify-content: flex-end; gap: 4px; }
+  .chart-tools { flex-direction: row; bottom: 28px; left: 8px; gap: 4px; }
+  .chart-tools .tool { width: 28px; height: 28px; border-radius: 8px; }
+  .chart-wrap.has-oneclick .chart-tools { display: none; }
+  .smart-read, .trend-badge { top: 46px; left: 8px; }
 }
 
 /* ── TradePanel MT5 Controls (Risk %, Price Toggle, R:R, Pending Entry) ──── */
