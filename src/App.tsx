@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useApp } from './store';
 import { useMarketData, useProposals } from './hooks';
 import TopBar from './components/TopBar';
@@ -68,7 +68,28 @@ export default function App() {
   const inspectedContractId = useApp((s) => s.inspectedContractId);
   const chartMax = useApp((s) => s.chartMax);
   const setChartMax = useApp((s) => s.setChartMax);
+  const autoLandscapeRef = useRef(false);
   useMarketData();
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-height: 500px) and (orientation: landscape)');
+    const sync = () => {
+      const st = useApp.getState();
+      if (mq.matches) {
+        if (!st.chartMax) {
+          autoLandscapeRef.current = true;
+          st.setChartMax(true);
+        }
+      } else if (autoLandscapeRef.current) {
+        autoLandscapeRef.current = false;
+        if (st.chartMax) st.setChartMax(false);
+      }
+    };
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => {
     if (!chartMax) return;
