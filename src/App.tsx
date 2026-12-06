@@ -69,27 +69,83 @@ export default function App() {
   const chartMax = useApp((s) => s.chartMax);
   const setChartMax = useApp((s) => s.setChartMax);
   const autoLandscapeRef = useRef(false);
+  const manualLandscapeExitRef = useRef(false);
+  const prevChartMaxRef = useRef(chartMax);
   useMarketData();
 
+  const isPhoneLandscape = () =>
+    typeof window !== 'undefined' && window.innerHeight <= 520 && window.innerWidth > window.innerHeight;
+
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(max-height: 500px) and (orientation: landscape)');
+    if (typeof window === 'undefined') return;
+    const mq = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-height: 520px) and (orientation: landscape)')
+      : null;
+    let exitTimer: number | undefined;
+    const clearExitTimer = () => {
+      if (exitTimer !== undefined) {
+        window.clearTimeout(exitTimer);
+        exitTimer = undefined;
+      }
+    };
     const sync = () => {
       const st = useApp.getState();
-      if (mq.matches) {
-        if (!st.chartMax) {
+      if (isPhoneLandscape()) {
+        clearExitTimer();
+        if (!st.chartMax && !manualLandscapeExitRef.current) {
           autoLandscapeRef.current = true;
-          st.setChartMax(true);
+          st.setChartMax(true, { auto: true });
         }
-      } else if (autoLandscapeRef.current) {
-        autoLandscapeRef.current = false;
-        if (st.chartMax) st.setChartMax(false);
+        return;
+      }
+      if (window.innerHeight > window.innerWidth) {
+        clearExitTimer();
+        manualLandscapeExitRef.current = false;
+        if (autoLandscapeRef.current) {
+          autoLandscapeRef.current = false;
+          if (st.chartMax) st.setChartMax(false, { auto: true });
+        }
+        return;
+      }
+      if (window.innerHeight > 540 && !document.fullscreenElement) {
+        clearExitTimer();
+        exitTimer = window.setTimeout(() => {
+          exitTimer = undefined;
+          if (!isPhoneLandscape() && window.innerHeight > 540 && !document.fullscreenElement) {
+            manualLandscapeExitRef.current = false;
+            if (autoLandscapeRef.current) {
+              autoLandscapeRef.current = false;
+              const cur = useApp.getState();
+              if (cur.chartMax) cur.setChartMax(false, { auto: true });
+            }
+          }
+        }, 300);
       }
     };
     sync();
-    mq.addEventListener('change', sync);
-    return () => mq.removeEventListener('change', sync);
+    mq?.addEventListener?.('change', sync);
+    window.addEventListener('resize', sync);
+    window.addEventListener('orientationchange', sync);
+    return () => {
+      clearExitTimer();
+      mq?.removeEventListener?.('change', sync);
+      window.removeEventListener('resize', sync);
+      window.removeEventListener('orientationchange', sync);
+    };
   }, []);
+
+  useEffect(() => {
+    const wasMax = prevChartMaxRef.current;
+    prevChartMaxRef.current = chartMax;
+    if (chartMax) {
+      manualLandscapeExitRef.current = false;
+      return;
+    }
+    if (wasMax && isPhoneLandscape()) {
+      autoLandscapeRef.current = false;
+      manualLandscapeExitRef.current = true;
+    }
+  }, [chartMax]);
 
   useEffect(() => {
     if (!chartMax) return;

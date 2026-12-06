@@ -264,7 +264,7 @@ export interface AppState {
   setPendingOrders: (orders: PendingOrderItem[]) => void;
   setPositionRules: (rules: Record<string, PositionRuleItem>) => void;
   setMobileOneClickBar: (on: boolean) => void;
-  setChartMax: (on: boolean) => void;
+  setChartMax: (on: boolean, opts?: { auto?: boolean }) => void;
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -490,14 +490,14 @@ export const useApp = create<AppState>((set) => ({
   setPendingOrders: (orders) => set({ pendingOrders: orders }),
   setPositionRules: (rules) => set({ positionRules: rules }),
   setMobileOneClickBar: (on) => set({ mobileOneClickBar: on }),
-  setChartMax: (on) => {
+  setChartMax: (on, opts) => {
     set((s) => ({
       chartMax: on,
       mobileOneClickBar: on ? true : s.mobileOneClickBar,
     }));
     if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
       try {
-        window.parent.postMessage({ type: 'deriv:dtrader:fullscreen', active: on }, '*');
+        window.parent.postMessage({ type: 'deriv:dtrader:fullscreen', active: on, auto: Boolean(opts?.auto) }, '*');
       } catch {
         /* ignore */
       }
