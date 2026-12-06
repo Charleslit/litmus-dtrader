@@ -23,7 +23,10 @@ import {
   clampMultiplierLimitUsd,
   computeLimitProgress,
   computeRiskReward,
+  extractBarrierFromLongcode,
+  formatBarrierOffset,
   multiplierLimitUsdToPrice,
+  parseBarrierTargetPrice,
   parseSymbolFromShortcode,
   pickSmartChartView,
   priceToMultiplierLimitUsd,
@@ -336,5 +339,26 @@ describe('MT5 price <-> USD conversion & pending orders', () => {
     expect(computeRiskReward(10, 5)).toBe(2);
     expect(computeRiskReward(15, 5)).toBe(3);
     expect(computeRiskReward(0, 5)).toBeNull();
+  });
+
+  it('parses, formats, and extracts non-digit barriers cleanly', () => {
+    expect(formatBarrierOffset(0.5, 2)).toBe('+0.50');
+    expect(formatBarrierOffset(-0.25, 2)).toBe('-0.25');
+    expect(parseBarrierTargetPrice('+0.50', 509.1)).toBeCloseTo(509.6, 6);
+    expect(parseBarrierTargetPrice('-0.50', 509.1)).toBeCloseTo(508.6, 6);
+    expect(parseBarrierTargetPrice('510.25', 509.1)).toBeCloseTo(510.25, 6);
+    expect(parseBarrierTargetPrice('', 509.1)).toBeNull();
+    expect(
+      extractBarrierFromLongcode(
+        'CALL',
+        'Win payout if Volatility 100 Index after 5 ticks is strictly higher than 509.60 at close.',
+      ),
+    ).toBe('509.60');
+    expect(
+      extractBarrierFromLongcode(
+        'CALL',
+        'Win payout if Volatility 100 Index after 5 ticks is strictly higher than entry spot at close.',
+      ),
+    ).toBeUndefined();
   });
 });

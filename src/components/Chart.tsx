@@ -6,7 +6,7 @@ import {
 import { setParams, toast, useApp, type Contract } from '../store';
 import { quickBuyFromProposal, sellContract, updateContractLimits, useContractRows, useIsMobile, useTradeType } from '../hooks';
 import { fetchContractSnapshot, requestCancelPendingOrder, requestCreatePendingOrder } from '../controller';
-import { PendingEntryFields, RangeChips, RiskFields, StakeField } from './TradePanel';
+import { ChoiceBarrierField, DigitField, DurationField, OffsetBarrierField, PendingEntryFields, RangeChips, RiskFields, StakeField } from './TradePanel';
 import { IconArea, IconCandle } from './Icons';
 import { lastDigit, pipDecimals } from '../lib/markets';
 import { formatDur, UNIT_SECONDS } from '../lib/tradeTypes';
@@ -15,7 +15,9 @@ import {
   classifyPendingOrderType,
   computeLimitProgress,
   computeRiskReward,
+  formatBarrierOffset,
   multiplierLimitUsdToPrice,
+  parseBarrierTargetPrice,
   priceToMultiplierLimitUsd,
   type ChartKind,
 } from '../lib/tradeFocus';
@@ -199,7 +201,7 @@ export default function Chart() {
   const mode = useApp((s) => s.mode);
 
   type DragState = {
-    kind: 'live-tp' | 'live-sl' | 'pre-tp' | 'pre-sl' | 'pre-entry';
+    kind: 'live-tp' | 'live-sl' | 'pre-tp' | 'pre-sl' | 'pre-entry' | 'pre-barrier';
     price: number;
     usd?: number;
     contractId?: number;
@@ -486,6 +488,14 @@ export default function Chart() {
     return null;
   }, [focusedContract, panelIsTrade, chartMax, tt.id, orderMode, previewDir, pendingEntryPrice, lastQuote, params.stake, params.multiplier, params.tpOn, params.tp, params.slOn, params.sl, proposals, dragState]);
 
+  const liveBarrier = mine.some((c) => c.status === 'open' && !c.is_sold && (c.barrier || c.high_barrier || c.low_barrier));
+  const preBarrierPrice = useMemo(() => {
+    if (liveBarrier || lastQuote == null || (!panelIsTrade && !chartMax)) return null;
+    if (tt.barrier !== 'offset') return null;
+    if (dragState?.kind === 'pre-barrier') return dragState.price;
+    return parseBarrierTargetPrice(params.barrierOffset, lastQuote);
+  }, [liveBarrier, lastQuote, panelIsTrade, chartMax, tt.barrier, dragState, params.barrierOffset]);
+
   useEffect(() => {
     if (!focusedContract) return;
     const id = window.setInterval(() => setHudNow(Math.floor(Date.now() / 1000)), 1000);
@@ -603,7 +613,7 @@ export default function Chart() {
         if (c.barrier && !/DIGIT/.test(c.contract_type)) {
           const bp = Number(c.barrier);
           if (Number.isFinite(bp) && (c.entry_spot == null || Math.abs(bp - c.entry_spot) > 1e-9)) {
-            add(bp, cssVar('--text-2'), 'Barrier');
+            add(bp, '#f59e0b', `Barrier ${c.barrier}`, LineStyle.Dashed, 2);
             if (isPrimary) fitPrices.push(bp);
           }
         }
@@ -810,13 +820,17 @@ export default function Chart() {
         if (y != null && Number.isFinite(y)) next.entry = y;
       }
     }
+    if (preBarrierPrice != null && Number.isFinite(preBarrierPrice) && preBarrierPrice > 0) {
+      const y = srs.priceToCoordinate(preBarrierPrice);
+      if (y != null && Number.isFinite(y)) next.barrier = y;
+    }
     for (const po of symbolPendingOrders) {
       const y = srs.priceToCoordinate(po.target_price);
       if (y != null && Number.isFinite(y)) next[`po_${po.id}`] = y;
     }
     setHandleYs(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleModel, symbolPendingOrders, kind, gran, theme]);
+  }, [handleModel, preBarrierPrice, symbolPendingOrders, kind, gran, theme]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(computeHandleYs);
@@ -843,7 +857,7 @@ export default function Chart() {
     kindDrag: DragState['kind'],
     initialPrice: number,
   ) => {
-    if (!handleModel || !host.current) return;
+    if ((kindDrag !== 'pre-barrier' && !handleModel) || !host.current) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -851,18 +865,18 @@ export default function Chart() {
     const rect = host.current.getBoundingClientRect();
     dragRef.current = {
       kind: kindDrag,
-      contractId: handleModel.mode === 'live' ? handleModel.contract.contract_id : undefined,
-      entrySpot: handleModel.entrySpot,
-      stake: handleModel.stake,
-      multiplier: handleModel.multiplier,
-      commission: handleModel.commission,
-      isDown: handleModel.isDown,
+      contractId: handleModel?.mode === 'live' ? handleModel.contract.contract_id : undefined,
+      entrySpot: kindDrag === 'pre-barrier' ? (lastQuote ?? initialPrice) : handleModel!.entrySpot,
+      stake: handleModel?.stake ?? 0,
+      multiplier: handleModel?.multiplier ?? 1,
+      commission: handleModel?.commission ?? 0,
+      isDown: handleModel?.isDown ?? false,
       pointerId: e.pointerId,
     };
     setDragState({
       kind: kindDrag,
       price: initialPrice,
-      contractId: handleModel.mode === 'live' ? handleModel.contract.contract_id : undefined,
+      contractId: handleModel?.mode === 'live' ? handleModel.contract.contract_id : undefined,
       y: e.clientY - rect.top,
     });
   };
@@ -876,9 +890,9 @@ export default function Chart() {
     const rawPrice = srs.coordinateToPrice(localY);
     if (rawPrice == null || !Number.isFinite(rawPrice) || rawPrice <= 0) return;
 
-    if (info.kind === 'pre-entry') {
+    if (info.kind === 'pre-entry' || info.kind === 'pre-barrier') {
       const snapped = Number(rawPrice.toFixed(decimals));
-      setDragState({ kind: 'pre-entry', price: snapped, y: localY });
+      setDragState({ kind: info.kind, price: snapped, y: localY });
       return;
     }
 
@@ -932,6 +946,11 @@ export default function Chart() {
     setDragState(null);
     if (!latest) return;
 
+    if (info.kind === 'pre-barrier') {
+      const base = lastQuote ?? info.entrySpot;
+      setParams({ barrierOffset: formatBarrierOffset(latest.price - base, decimals) });
+      return;
+    }
     if (info.kind === 'pre-entry') {
       setPendingEntryPrice(Number(latest.price.toFixed(decimals)));
       return;
@@ -959,27 +978,34 @@ export default function Chart() {
   // Relative barriers ("+0.50") follow the live spot, so the line moves with price, the way the
   // contract would be struck if bought now. Hidden while a contract on this market shows its own.
   const pre = useRef<{ series: ISeriesApi<any> | null; lines: IPriceLine[]; prices: number[] }>({ series: null, lines: [], prices: [] });
-  const liveBarrier = mine.some((c) => c.status === 'open' && !c.is_sold && (c.barrier || c.high_barrier || c.low_barrier));
   useEffect(() => {
     const series = activeSeries();
-    const want: { price: number; title: string }[] = [];
-    if (series && !liveBarrier && lastQuote != null && panelIsTrade) {
-      const at = (v: unknown) => {
-        const s = String(v ?? '').trim();
-        if (!s) return NaN;
-        return /^[+-]/.test(s) ? lastQuote + Number(s) : Number(s);
-      };
-      if (tt.barrier === 'offset') want.push({ price: at(params.barrierOffset), title: 'Barrier' });
-      if (tt.barrier === 'choices') want.push({ price: at(params.barrierChoice), title: tt.id === 'vanillas' ? 'Strike' : 'Barrier' });
+    const accent = cssVar('--accent');
+    const want: { price: number; title: string; color: string }[] = [];
+    if (series && !liveBarrier && lastQuote != null && (panelIsTrade || chartMax)) {
+      if (tt.barrier === 'offset' && preBarrierPrice != null) {
+        const offLabel =
+          dragState?.kind === 'pre-barrier'
+            ? formatBarrierOffset(preBarrierPrice - lastQuote, decimals)
+            : params.barrierOffset.trim();
+        want.push({
+          price: preBarrierPrice,
+          title: offLabel ? `Barrier ${offLabel}` : 'Barrier',
+          color: '#f59e0b',
+        });
+      }
+      if (tt.barrier === 'choices') {
+        const p = parseBarrierTargetPrice(params.barrierChoice, lastQuote);
+        if (p != null) want.push({ price: p, title: tt.id === 'vanillas' ? 'Strike' : 'Barrier', color: accent });
+      }
       if (tt.barrier === 'payout_per_point') {
         for (const sd of tt.sides) {
           const b = Number(proposals[sd.key]?.details?.barrier);
-          if (Number.isFinite(b) && b > 0) want.push({ price: b, title: sd.label });
+          if (Number.isFinite(b) && b > 0) want.push({ price: b, title: sd.label, color: accent });
         }
       }
     }
     const ok = want.filter((w) => Number.isFinite(w.price) && w.price > 0);
-    const color = cssVar('--accent');
     const cur = pre.current;
     cur.prices = ok.map((w) => w.price);
     if (cur.series !== series || cur.lines.length !== ok.length) {
@@ -990,8 +1016,8 @@ export default function Chart() {
           /* series was replaced */
         }
       });
-      cur.lines = series ? ok.map((w) => series.createPriceLine({ price: w.price, color, lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: w.title })) : [];
-      // Turbos barriers sit well away from spot: stretch the price scale so the line stays on screen.
+      cur.lines = series ? ok.map((w) => series.createPriceLine({ price: w.price, color: w.color, lineWidth: 2, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: w.title })) : [];
+      // Turbos & far barriers: stretch the price scale so the line stays on screen.
       series?.applyOptions({
         autoscaleInfoProvider: (orig: () => any) => {
           const r = orig();
@@ -1002,9 +1028,9 @@ export default function Chart() {
       });
       cur.series = series;
     } else {
-      cur.lines.forEach((l, i) => l.applyOptions({ price: ok[i].price, title: ok[i].title, color }));
+      cur.lines.forEach((l, i) => l.applyOptions({ price: ok[i].price, title: ok[i].title, color: ok[i].color }));
     }
-  }, [lastQuote, params.barrierOffset, params.barrierChoice, tt, liveBarrier, proposals, kind, theme, panelIsTrade]);
+  }, [lastQuote, params.barrierOffset, params.barrierChoice, tt, liveBarrier, proposals, kind, theme, panelIsTrade, chartMax, dragState, decimals, preBarrierPrice]);
 
   // ── Indicators, smart drawings and user drawings ────────────────────────
   useEffect(() => {
@@ -1384,6 +1410,31 @@ export default function Chart() {
           </div>
         )}
 
+        {preBarrierPrice != null && handleYs.barrier != null && (
+          <div
+            role="slider"
+            aria-label="Drag Barrier Offset"
+            aria-valuenow={preBarrierPrice}
+            tabIndex={0}
+            className={`ct-drag-pill ct-drag-pill--barrier${dragState?.kind === 'pre-barrier' ? ' is-dragging' : ''}`}
+            style={{ top: `${handleYs.barrier}px` }}
+            onPointerDown={(e) => startDragHandle(e, 'pre-barrier', preBarrierPrice)}
+            onPointerMove={moveDragHandle}
+            onPointerUp={endDragHandle}
+            onPointerCancel={endDragHandle}
+            title="Drag vertically to adjust Barrier offset from spot"
+          >
+            <span className="ct-drag-grip">⋮</span>
+            <span>
+              BARRIER{' '}
+              {dragState?.kind === 'pre-barrier' && lastQuote != null
+                ? formatBarrierOffset(preBarrierPrice - lastQuote, decimals)
+                : params.barrierOffset.trim() || fmtP(preBarrierPrice)}{' '}
+              ({fmtP(preBarrierPrice)})
+            </span>
+          </div>
+        )}
+
         {symbolPendingOrders.map((po) => {
           const y = handleYs[`po_${po.id}`];
           if (y == null) return null;
@@ -1553,6 +1604,9 @@ export default function Chart() {
                   Entry {focusedContract.entry_spot_display_value ?? focusedContract.entry_spot ?? '—'} → Now{' '}
                   {focusedContract.current_spot_display_value ?? focusedContract.current_spot ?? (lastQuote != null ? fmtP(lastQuote) : '—')}
                 </span>
+                {focusedContract.barrier && !/DIGIT/.test(focusedContract.contract_type) && (
+                  <span className="pos-barrier">Barrier {focusedContract.barrier}</span>
+                )}
                 <span className="ct-hud-left">
                   {hudTime && <span>{hudTime}</span>}
                   <span className={`ct-hud-itm ${hudPl >= 0 ? 'up' : 'down'}`}>
@@ -1765,6 +1819,10 @@ export default function Chart() {
               </div>
             </div>
             <div className="ct-fs-sheet-body">
+              {tt.duration && <DurationField />}
+              {tt.barrier === 'digit' && <DigitField />}
+              {tt.barrier === 'offset' && <OffsetBarrierField />}
+              {tt.barrier === 'choices' && <ChoiceBarrierField />}
               <PendingEntryFields />
               <StakeField />
               {tt.multiplier && Array.isArray(ttRows[0]?.multiplier_range) && ttRows[0].multiplier_range.length > 0 && (
@@ -1834,10 +1892,14 @@ export default function Chart() {
               type="button"
               className={`ct-oc-cfg${fsSheetOpen ? ' on' : ''}`}
               onClick={() => setFsSheetOpen((v) => !v)}
-              title="Open MT5 Risk, TP/SL & Pending Entry Setup"
-              aria-label="MT5 Setup"
+              title="Open Trade Setup, Barrier & MT5 Risk"
+              aria-label="Trade Setup"
             >
-              ⚙{params.tpOn || params.slOn || isPendingMult ? ' MT5' : ''}
+              {tt.barrier === 'offset' && params.barrierOffset.trim()
+                ? `⚙ B ${params.barrierOffset.trim()}`
+                : tt.barrier === 'choices' && params.barrierChoice
+                  ? `⚙ ${tt.id === 'vanillas' ? 'K' : 'B'} ${params.barrierChoice}`
+                  : `⚙${params.tpOn || params.slOn || isPendingMult ? ' MT5' : ''}`}
             </button>
             {tt.sides[1] ? (
               <button

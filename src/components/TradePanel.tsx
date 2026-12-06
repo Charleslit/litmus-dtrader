@@ -9,7 +9,9 @@ import {
   classifyPendingOrderType,
   clampMultiplierLimitUsd,
   computeRiskReward,
+  formatBarrierOffset,
   multiplierLimitUsdToPrice,
+  parseBarrierTargetPrice,
   priceToMultiplierLimitUsd,
 } from '../lib/tradeFocus';
 import { IconInfo } from './Icons';
@@ -54,7 +56,22 @@ export function DurationField() {
       {open && createPortal(
         <>
           <div className="scrim" onClick={() => setOpen(false)} />
-          <div className="pop dur-pop" style={anchor ? { position: 'fixed', top: anchor.top, right: window.innerWidth - anchor.left + 10 } : undefined}>
+          <div
+            className="pop dur-pop"
+            style={
+              anchor
+                ? {
+                    position: 'fixed',
+                    top: Math.max(8, Math.min(anchor.top, window.innerHeight - 250)),
+                    left: Math.max(
+                      8,
+                      Math.min(anchor.left - 340 >= 8 ? anchor.left - 340 : anchor.left, window.innerWidth - 340),
+                    ),
+                    right: 'auto',
+                  }
+                : undefined
+            }
+          >
             <div className="units">
               {units.map((x) => (
                 <button key={x.u} disabled={!x.ok} className={p.durationUnit === x.u ? 'on' : ''} onClick={() => setUnit(x.u)}>{x.label}</button>
@@ -191,11 +208,50 @@ export function DigitField() {
 
 export function OffsetBarrierField() {
   const v = useApp((s) => s.params.barrierOffset);
+  const ticks = useApp((s) => s.ticks);
+  const pip = useApp((s) => s.pip);
+  const lastQuote = ticks.length ? ticks[ticks.length - 1].quote : null;
+  const decimals = pipDecimals(pip);
+  const resolved = parseBarrierTargetPrice(v, lastQuote);
+  const trimmed = v.trim();
+  const flipSign = (sign: '+' | '-') => {
+    const rawNum = Math.abs(Number(trimmed));
+    if (Number.isFinite(rawNum) && trimmed !== '') {
+      const signed = sign === '+' ? rawNum : -rawNum;
+      setParams({ barrierOffset: formatBarrierOffset(signed, decimals) });
+      return;
+    }
+    setParams({ barrierOffset: `${sign}${(0.5).toFixed(decimals)}` });
+  };
   return (
     <div className="field">
-      <label htmlFor="bar-in">Barrier (offset from spot)</label>
+      <div className="tp-label-row">
+        <label htmlFor="bar-in">Barrier (offset from spot)</label>
+        <div className="tp-mini-chips">
+          <button
+            type="button"
+            className={`tp-mini-chip${!trimmed.startsWith('-') ? ' on' : ''}`}
+            onClick={() => flipSign('+')}
+            title="Set barrier above spot (+)"
+          >
+            + Above
+          </button>
+          <button
+            type="button"
+            className={`tp-mini-chip${trimmed.startsWith('-') ? ' on' : ''}`}
+            onClick={() => flipSign('-')}
+            title="Set barrier below spot (−)"
+          >
+            − Below
+          </button>
+        </div>
+      </div>
       <input id="bar-in" className="num" value={v} onChange={(e) => setParams({ barrierOffset: e.target.value })} placeholder="+0.50" />
-      <div className="hint">Use + or − for a relative barrier</div>
+      <div className="hint num">
+        {resolved != null
+          ? `Target Barrier: ${resolved.toFixed(decimals)}${lastQuote != null ? ` (Spot ${lastQuote.toFixed(decimals)} ${trimmed || 'abs'})` : ''}`
+          : 'Use + or − for a relative barrier, or drag the chart handle'}
+      </div>
     </div>
   );
 }

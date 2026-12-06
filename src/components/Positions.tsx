@@ -328,6 +328,12 @@ export default function Positions() {
                 <div className="pos-spots num">
                   <span>Entry {entryStr}</span>
                   {curStr && <span>→ {curStr}</span>}
+                  {c.barrier && !/DIGIT/.test(c.contract_type) && (
+                    <span className="pos-barrier">Barrier {c.barrier}</span>
+                  )}
+                  {c.high_barrier && c.low_barrier && (
+                    <span className="pos-barrier">Range {c.low_barrier}–{c.high_barrier}</span>
+                  )}
                 </div>
               )}
 

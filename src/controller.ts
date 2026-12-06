@@ -6,7 +6,7 @@ import { listenForSim, simActive } from './sim';
 import { listAccounts, mintOtpUrl, completeOAuthIfReturning, type OptionsAccount } from './lib/session';
 import { parseBridgeMessage, stripSecrets, classifyToken, type LaunchConfig, isDemoAccount } from './lib/config';
 import { resolveTradeTypeId } from './lib/tradeTypes';
-import { isChartKind, parseSymbolFromShortcode, type PendingOrderType } from './lib/tradeFocus';
+import { extractBarrierFromLongcode, isChartKind, parseSymbolFromShortcode, type PendingOrderType } from './lib/tradeFocus';
 import {
   useApp,
   toast,
@@ -233,9 +233,11 @@ function mapProfitTableRow(r: any): Contract | null {
   const sellTime = optNum(r.sell_time);
   const st = useApp.getState();
   const displayName = st.symbols.find((s) => s.underlying_symbol === underlying)?.underlying_symbol_name;
+  const ct = r.contract_type || (shortcode ? shortcode.split('_')[0] : '');
+  const barrier = optStr(r.barrier) ?? extractBarrierFromLongcode(ct, r.longcode);
   return {
     contract_id: contractId,
-    contract_type: r.contract_type || (shortcode ? shortcode.split('_')[0] : ''),
+    contract_type: ct,
     underlying,
     display_name: displayName,
     buy_price: buyPrice,
@@ -250,6 +252,7 @@ function mapProfitTableRow(r: any): Contract | null {
     is_valid_to_sell: 0,
     date_start: optNum(r.purchase_time),
     tick_count: inferTickCountFromShortcode(shortcode),
+    barrier,
     shortcode,
     longcode: r.longcode,
     currency: st.currency,

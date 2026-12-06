@@ -230,7 +230,8 @@
   color: #fff;
   border: 1px solid rgba(254, 202, 202, 0.7);
 }
-.ct-drag-pill--entry {
+.ct-drag-pill--entry,
+.ct-drag-pill--barrier {
   background: rgba(245, 158, 11, 0.96);
   color: #1c1002;
   border: 1px solid rgba(253, 230, 138, 0.8);

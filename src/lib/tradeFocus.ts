@@ -363,3 +363,33 @@ export function computeRiskReward(tpUsd?: number | null, slUsd?: number | null):
   if (!Number.isFinite(tpUsd) || !Number.isFinite(slUsd) || tpUsd <= 0 || slUsd <= 0) return null;
   return +(tpUsd / slUsd).toFixed(2);
 }
+
+/** Format a signed relative offset string (e.g. "+0.50" or "-0.25"). */
+export function formatBarrierOffset(delta: number, decimals = 2): string {
+  const safe = Number.isFinite(delta) ? delta : 0;
+  return `${safe >= 0 ? '+' : ''}${safe.toFixed(decimals)}`;
+}
+
+/** Resolve a barrier input ("+0.50", "-0.25", or "509.60") against a live spot price. */
+export function parseBarrierTargetPrice(rawBarrier: unknown, spot: number | null | undefined): number | null {
+  const s = String(rawBarrier ?? '').trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return null;
+  const target = /^[+-]/.test(s) ? (spot != null && Number.isFinite(spot) ? spot + n : NaN) : n;
+  if (!Number.isFinite(target) || target <= 0) return null;
+  return target;
+}
+
+/**
+ * Fallback barrier extractor for Deriv profit_table rows (which include longcode
+ * when the top-level barrier field is omitted).
+ */
+export function extractBarrierFromLongcode(contractType: string, longcode?: string | null): string | undefined {
+  if (!longcode || /DIGIT|MULT|ACCU/i.test(contractType)) return undefined;
+  if (!/^(CALL|PUT|CALLE|PUTE|ONETOUCH|NOTOUCH)/i.test(contractType)) return undefined;
+  const m =
+    longcode.match(/\b(?:strictly\s+)?(?:higher|lower)\s+than\s+(?!entry\s+spot)(\d+(?:\.\d+)?)/i) ||
+    longcode.match(/\b(?:touches|does\s+not\s+touch)\s+(?!entry\s+spot)(\d+(?:\.\d+)?)/i);
+  return m?.[1];
+}
